@@ -273,3 +273,14 @@ func TestHealthEndpoint(t *testing.T) {
 		t.Errorf("expected status ok, got %q", body["status"])
 	}
 }
+
+func TestStartRejectsInvalidPalette(t *testing.T) {
+	s := NewServer(0)
+	body := strings.NewReader(`{"count":10,"mode":12,"palette":"#12345,#fff"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/start", body)
+	rec := httptest.NewRecorder()
+	s.handleStart(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid palette, got %d", rec.Code)
+	}
+}

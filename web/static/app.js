@@ -20,7 +20,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const paletteSwatches = document.getElementById('palette-swatches');
   const btnChangeImage = document.getElementById('btn-change-image');
 
-  const presetPills = document.querySelectorAll('.preset-pill');
+  const presetPills = document.querySelectorAll('.preset-pill:not(.palette-pill)');
   const modeChips = document.querySelectorAll('.mode-chip');
   const sliders = document.querySelectorAll('.studio-slider');
   const inputCount = document.getElementById('input-count');
@@ -133,8 +133,6 @@ document.addEventListener('DOMContentLoaded', () => {
   let isTimelinePlaying = false;
   let timelineInterval = null;
   let baseBgRect = '';
-  let wasmWorker = null;
-  let isWasmWorkerReady = false;
   let isClientRunning = false;
 
   // ========================================================================
@@ -166,38 +164,144 @@ document.addEventListener('DOMContentLoaded', () => {
     return backendPromise;
   }
 
-  function initWasmWorker() {
-    try {
-      wasmWorker = new Worker('worker.js');
-      wasmWorker.onmessage = (e) => {
-        const data = e.data;
-        if (data.type === 'wasm_ready') {
-          console.log('Go WebAssembly engine ready in background worker.');
-          isWasmWorkerReady = true;
-          showToast('WebAssembly Engine Ready', '⚡');
-        } else if (data.type === 'init') {
-          handleInit(data);
-        } else if (data.type === 'shape') {
-          handleShapeUpdate(data);
-        } else if (data.type === 'done') {
-          handleDone(data);
-        } else if (data.type === 'cancelled') {
-          setRunningState(false);
-          statusHint.textContent = 'Synthesis paused.';
-        } else if (data.type === 'wasm_not_ready' || data.type === 'error') {
-          console.warn('Wasm worker notice:', data.error);
-        }
-      };
-      wasmWorker.onerror = (err) => {
-        console.warn('Wasm worker unavailable, using Canvas hill-climbing fallback:', err);
-        isWasmWorkerReady = false;
-      };
-    } catch (err) {
-      console.warn('Worker initialization skipped:', err);
-    }
+  // ========================================================================
+  // Multi-core WebAssembly engine pool
+  // ------------------------------------------------------------------------
+  // WebAssembly has no threads, so we run one copy of the Go engine per spare
+  // CPU core, each in its own Web Worker. Every step all copies search in
+  // parallel (with different random seeds) and the best shape wins; it is then
+  // applied to every copy so they stay identical. See cmd/wasm/main.go.
+  // ========================================================================
+  const enginePool = {
+    workers: [],
+    size: 0,
+    ready: false,
+    failed: false,
+    runId: 0,         // bumped to cancel the active run
+    hasModel: false,  // true once a run finished and can be refined
+    bootPromise: null,
+  };
+
+  function poolCall(worker, action, args = {}, transfer) {
+    return new Promise((resolve, reject) => {
+      const id = ++worker._seq;
+      worker._pending.set(id, { resolve, reject });
+      worker.postMessage({ id, action, ...args }, transfer || []);
+    });
   }
 
-  initWasmWorker();
+  function makeEngineWorker() {
+    const w = new Worker('worker.js?v=v13_precision');
+    w._seq = 0;
+    w._pending = new Map();
+    w.onmessage = (e) => {
+      const { id, ok, result, error } = e.data || {};
+      const pending = w._pending.get(id);
+      if (!pending) return;
+      w._pending.delete(id);
+      ok ? pending.resolve(result) : pending.reject(new Error(error));
+    };
+    w.onerror = (err) => {
+      err.preventDefault && err.preventDefault();
+      for (const { reject } of w._pending.values()) reject(new Error(err.message || 'worker error'));
+      w._pending.clear();
+    };
+    return w;
+  }
+
+  async function compileEngineModule() {
+    const url = 'primitive.wasm';
+    if (WebAssembly.compileStreaming) {
+      try {
+        return await WebAssembly.compileStreaming(fetch(url));
+      } catch (err) {
+        // Wrong MIME type on some static hosts: fall back to a buffered compile.
+      }
+    }
+    const res = await fetch(url);
+    return WebAssembly.compile(await res.arrayBuffer());
+  }
+
+  function bootEnginePool() {
+    if (enginePool.bootPromise) return enginePool.bootPromise;
+    enginePool.bootPromise = (async () => {
+      try {
+        // Leave one core for the page itself; each engine copy needs its own
+        // memory, so cap the pool to keep RAM use reasonable on big machines.
+        const cores = navigator.hardwareConcurrency || 2;
+        const size = Math.max(1, Math.min(6, cores - 1));
+        const module = await compileEngineModule(); // compiled once, shared by all workers
+        const workers = [];
+        for (let i = 0; i < size; i++) workers.push(makeEngineWorker());
+        const booted = await Promise.allSettled(workers.map((w) => poolCall(w, 'boot', { module })));
+        const good = workers.filter((w, i) => booted[i].status === 'fulfilled');
+        workers.filter((w) => !good.includes(w)).forEach((w) => w.terminate());
+        if (good.length === 0) throw new Error('no engine worker could start');
+        enginePool.workers = good;
+        enginePool.size = good.length;
+        enginePool.ready = true;
+        console.log(`Go WebAssembly engine ready on ${good.length} core(s).`);
+        showToast(`WebAssembly Engine Ready · ${good.length} core${good.length > 1 ? 's' : ''}`, '⚡');
+      } catch (err) {
+        enginePool.failed = true;
+        console.warn('WebAssembly engine unavailable, using client-side fallback:', err);
+      }
+      return enginePool.ready;
+    })();
+    return enginePool.bootPromise;
+  }
+
+  bootEnginePool();
+
+  async function runPoolSynthesis(payload) {
+    const runId = ++enginePool.runId;
+    const workers = enginePool.workers;
+    const share = workers.length;
+    const cancelled = () => runId !== enginePool.runId;
+
+    let initData;
+    if (payload.continue && enginePool.hasModel) {
+      const res = await Promise.all(workers.map((w) =>
+        poolCall(w, 'extend', { count: payload.count, maskData: payload.maskData })));
+      initData = res[0];
+    } else {
+      enginePool.hasModel = false;
+      // Different seeds make each copy explore different candidate shapes.
+      const seedBase = (Math.floor(Math.random() * 1e6) + 1) * 64;
+      const res = await Promise.all(workers.map((w, i) =>
+        poolCall(w, 'init', { ...payload, continue: undefined, seed: seedBase + i + 1 })));
+      initData = res[0];
+    }
+    if (cancelled()) return;
+    handleInit(initData);
+    enginePool.hasModel = true;
+
+    while (!cancelled()) {
+      const t0 = performance.now();
+      const results = await Promise.all(workers.map((w) => poolCall(w, 'search', { share })));
+      if (cancelled()) return;
+      if (results[0].done) break;
+
+      let best = results[0];
+      let evals = 0;
+      for (const r of results) {
+        evals += r.evals || 0;
+        if (r.energy < best.energy) best = r;
+      }
+      const seconds = Math.max(1e-4, (performance.now() - t0) / 1000);
+      const nps = evals / seconds;
+
+      // Every copy must apply the same shape; the first one's reply drives the UI.
+      const applied = workers.map((w) => poolCall(w, 'apply', { shape: best.shape, alpha: best.alpha, nps }));
+      applied.slice(1).forEach((p) => p.catch((err) => console.error('Engine copy failed to apply shape:', err)));
+      const step = await applied[0];
+      if (cancelled()) return;
+      handleShapeUpdate(step);
+      if (step.frame >= step.total) break;
+    }
+    if (cancelled()) return;
+    handleDone(await poolCall(workers[0], 'finish'));
+  }
 
   const modeNames = {
     1: 'Triangles',
@@ -209,6 +313,9 @@ document.addEventListener('DOMContentLoaded', () => {
     5: 'Rotated Rect',
     7: 'Rotated Ellipse',
     8: 'Polygons',
+    10: 'Stars',
+    11: 'Hexagons',
+    12: 'Hearts',
     0: 'Combo All'
   };
 
@@ -422,6 +529,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // ========================================================================
 
   function extractDominantColors(imgSrc) {
+    refreshImagePalette(imgSrc);
     const img = new Image();
     img.crossOrigin = 'Anonymous';
     img.onload = () => {
@@ -435,9 +543,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const colorCounts = {};
         for (let i = 0; i < imgData.length; i += 16) {
-          const r = Math.round(imgData[i] / 32) * 32;
-          const g = Math.round(imgData[i + 1] / 32) * 32;
-          const b = Math.round(imgData[i + 2] / 32) * 32;
+          const r = Math.min(255, Math.round(imgData[i] / 32) * 32);
+          const g = Math.min(255, Math.round(imgData[i + 1] / 32) * 32);
+          const b = Math.min(255, Math.round(imgData[i + 2] / 32) * 32);
           const hex = `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
           colorCounts[hex] = (colorCounts[hex] || 0) + 1;
         }
@@ -931,6 +1039,7 @@ document.addEventListener('DOMContentLoaded', () => {
       pyramid: isContinue ? false : togglePyramid.checked,
       continue: isContinue,
       imageData: currentImageData,
+      palette: getActivePalette(),
       maskData: hasUserMask && maskCanvas ? maskCanvas.toDataURL('image/png') : ''
     };
 
@@ -966,10 +1075,16 @@ document.addEventListener('DOMContentLoaded', () => {
         eventSource = null;
       }
 
-      if (isWasmWorkerReady && wasmWorker) {
-        console.log('Running via Go WebAssembly background worker');
-        statusHint.textContent = 'Synthesizing with WebAssembly Go engine...';
-        wasmWorker.postMessage({ action: 'start', payload });
+      if (await bootEnginePool()) {
+        console.log(`Running via Go WebAssembly engine on ${enginePool.size} core(s)`);
+        statusHint.textContent = `Synthesizing with WebAssembly engine on ${enginePool.size} core${enginePool.size > 1 ? 's' : ''}...`;
+        runPoolSynthesis(payload).catch((err) => {
+          console.error('WebAssembly synthesis failed:', err);
+          enginePool.hasModel = false;
+          setRunningState(false);
+          statusHint.textContent = 'Synthesis failed: ' + err.message;
+          showToast('Synthesis failed: ' + err.message, '⚠️');
+        });
       } else {
         console.log('Running via client-side hill-climbing optimizer');
         statusHint.textContent = 'Synthesizing with client-side optimizer...';
@@ -1026,6 +1141,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const radius = minRadius + Math.random() * (maxRadius - minRadius);
 
     let targetMode = mode;
+    if (targetMode > 9) targetMode = 8; // star/hexagon/heart: approximate with polygons in the fallback engine
     if (targetMode === 0) {
       const available = [1, 2, 3, 4, 6, 9];
       targetMode = available[Math.floor(Math.random() * available.length)];
@@ -1357,9 +1473,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   btnStop.addEventListener('click', async () => {
     isClientRunning = false;
-    if (wasmWorker) {
-      wasmWorker.postMessage({ action: 'stop' });
-    }
+    enginePool.runId++; // cancels the active multi-core run after its current step
     statusHint.textContent = 'Halting engine...';
     try {
       if (await hasBackend()) {
@@ -1650,6 +1764,252 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast('Synthesize vector art first to export', '⚠️');
     }
   });
+
+  // ========================================================================
+  // Palette Mode
+  // ------------------------------------------------------------------------
+  // Restricts every shape to a fixed set of colors. The engine picks, for each
+  // shape, the palette color that minimises the error (see primitive/palette.go).
+  // ========================================================================
+  const palettePills = document.querySelectorAll('.palette-pill');
+  const paletteCustomWrap = document.getElementById('palette-custom-wrap');
+  const paletteCustomInput = document.getElementById('palette-custom-input');
+  const paletteStrip = document.getElementById('palette-strip');
+  const paletteMeta = document.getElementById('palette-meta');
+  let selectedPalette = '';
+  let imagePaletteHex = [];
+
+  function parseHexList(text) {
+    const parts = (text || '').split(/[\s,;]+/).map((t) => t.trim()).filter(Boolean);
+    const out = [];
+    for (const part of parts) {
+      const hex = part.replace(/^#/, '');
+      if (!/^([0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) return null;
+      const full = hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex;
+      out.push('#' + full.toLowerCase());
+    }
+    return out;
+  }
+
+  // Colors the engine should use, as "#rrggbb,#rrggbb,..." ('' = original colors).
+  function getActivePalette() {
+    let list = [];
+    if (selectedPalette === 'image') {
+      list = imagePaletteHex;
+    } else if (selectedPalette === 'custom') {
+      list = parseHexList(paletteCustomInput.value) || [];
+    } else if (selectedPalette) {
+      list = parseHexList(selectedPalette) || [];
+    }
+    return list.length >= 2 ? list.slice(0, 32).join(',') : '';
+  }
+
+  function renderPaletteStrip() {
+    const active = getActivePalette();
+    paletteStrip.innerHTML = '';
+    if (active) {
+      active.split(',').forEach((hex) => {
+        const sw = document.createElement('span');
+        sw.style.background = hex;
+        sw.title = hex.toUpperCase();
+        paletteStrip.appendChild(sw);
+      });
+    }
+    const pill = [...palettePills].find((p) => p.classList.contains('active'));
+    const name = pill ? pill.textContent.trim() : 'Original';
+    paletteMeta.textContent = active ? `${name} · ${active.split(',').length} colors` : 'Original colors';
+  }
+
+  // Simple k-means on a downsampled copy of the image (6 clusters).
+  function refreshImagePalette(imgSrc) {
+    if (!imgSrc) return;
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const size = 48;
+        const c = document.createElement('canvas');
+        c.width = size;
+        c.height = size;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, size, size);
+        const data = ctx.getImageData(0, 0, size, size).data;
+        const px = [];
+        for (let i = 0; i < data.length; i += 4) px.push([data[i], data[i + 1], data[i + 2]]);
+
+        const k = 6;
+        // Deterministic spread-out seeds: sort by brightness, take evenly spaced pixels.
+        const sorted = [...px].sort((a, b) => (a[0] + a[1] + a[2]) - (b[0] + b[1] + b[2]));
+        let centers = Array.from({ length: k }, (_, j) => sorted[Math.floor((j + 0.5) * sorted.length / k)].slice());
+        for (let iter = 0; iter < 10; iter++) {
+          const sums = centers.map(() => [0, 0, 0, 0]);
+          for (const p of px) {
+            let bi = 0, bd = Infinity;
+            for (let j = 0; j < k; j++) {
+              const d = (p[0] - centers[j][0]) ** 2 + (p[1] - centers[j][1]) ** 2 + (p[2] - centers[j][2]) ** 2;
+              if (d < bd) { bd = d; bi = j; }
+            }
+            const s = sums[bi];
+            s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; s[3]++;
+          }
+          centers = centers.map((c0, j) => sums[j][3] ? [sums[j][0] / sums[j][3], sums[j][1] / sums[j][3], sums[j][2] / sums[j][3]] : c0);
+        }
+        const toHex = (v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0');
+        imagePaletteHex = [...new Set(centers.map((c0) => '#' + c0.map(toHex).join('')))];
+        if (selectedPalette === 'image') renderPaletteStrip();
+      } catch (err) {
+        console.warn('Image palette extraction skipped:', err);
+      }
+    };
+    img.src = imgSrc;
+  }
+
+  palettePills.forEach((pill) => {
+    pill.addEventListener('click', () => {
+      palettePills.forEach((p) => {
+        p.classList.toggle('active', p === pill);
+        p.setAttribute('aria-checked', p === pill ? 'true' : 'false');
+      });
+      selectedPalette = pill.getAttribute('data-palette') || '';
+      paletteCustomWrap.classList.toggle('hidden', selectedPalette !== 'custom');
+      renderPaletteStrip();
+      if (selectedPalette === 'custom') paletteCustomInput.focus();
+    });
+  });
+
+  paletteCustomInput.addEventListener('input', () => {
+    const list = parseHexList(paletteCustomInput.value);
+    paletteCustomInput.classList.toggle('invalid', !list || list.length < 2 || list.length > 32);
+    renderPaletteStrip();
+  });
+  // Typing in the box must not trigger the global keyboard shortcuts.
+  paletteCustomInput.addEventListener('keydown', (e) => e.stopPropagation());
+
+  // ========================================================================
+  // Video Timelapse Export (MP4 where supported, otherwise WebM)
+  // ------------------------------------------------------------------------
+  // Replays the recorded shapes onto a canvas and records it with
+  // MediaRecorder, entirely in the browser.
+  // ========================================================================
+  const btnExportVideo = document.getElementById('btn-export-video');
+  const videoBtnText = document.getElementById('video-btn-text');
+  let isRecordingVideo = false;
+
+  function pickVideoFormat() {
+    const candidates = [
+      ['video/mp4;codecs=avc1.42E01F', 'mp4'],
+      ['video/mp4', 'mp4'],
+      ['video/webm;codecs=vp9', 'webm'],
+      ['video/webm;codecs=vp8', 'webm'],
+      ['video/webm', 'webm'],
+    ];
+    for (const [mime, ext] of candidates) {
+      if (window.MediaRecorder && MediaRecorder.isTypeSupported(mime)) return { mime, ext };
+    }
+    return null;
+  }
+
+  function loadSvgImage(svgText) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }));
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not render frame')); };
+      img.src = url;
+    });
+  }
+
+  async function exportVideoTimelapse() {
+    if (isRecordingVideo) return;
+    if (!shapeHistory || shapeHistory.length === 0) {
+      showToast('Synthesize vector art first to export a video', '⚠️');
+      return;
+    }
+    const format = pickVideoFormat();
+    if (!format) {
+      showToast('This browser cannot record video (MediaRecorder unsupported)', '⚠️');
+      return;
+    }
+
+    const vw = currentDimensions.width || 1024;
+    const vh = currentDimensions.height || 1024;
+    // Long side 1080px, even dimensions (required by most encoders).
+    const scale = 1080 / Math.max(vw, vh);
+    const cw = Math.round(vw * scale / 2) * 2;
+    const ch = Math.round(vh * scale / 2) * 2;
+    const bg = currentDimensions.bg || '#090a0d';
+
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, cw, ch);
+
+    const fps = 30;
+    const buildSeconds = Math.min(10, Math.max(4, shapeHistory.length / 40));
+    const holdSeconds = 2;
+    const frames = Math.round(buildSeconds * fps);
+    const perFrame = shapeHistory.length / frames;
+
+    const stream = canvas.captureStream(fps);
+    const track = stream.getVideoTracks()[0];
+    const recorder = new MediaRecorder(stream, { mimeType: format.mime, videoBitsPerSecond: 8_000_000 });
+    const chunks = [];
+    recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
+
+    isRecordingVideo = true;
+    btnExportVideo.classList.add('recording');
+    showToast(`Recording ${Math.round(buildSeconds + holdSeconds)}s timelapse...`, '🎬');
+
+    try {
+      recorder.start();
+      const frameMs = 1000 / fps;
+      let next = performance.now();
+      let drawn = 0;
+      for (let f = 1; f <= frames; f++) {
+        const upTo = Math.min(shapeHistory.length, Math.round(f * perFrame));
+        if (upTo > drawn) {
+          // Draw only the new shapes on top: SVG and canvas both use source-over blending.
+          const layer = `<svg xmlns="http://www.w3.org/2000/svg" width="${cw}" height="${ch}" viewBox="0 0 ${vw} ${vh}" preserveAspectRatio="none">${shapeHistory.slice(drawn, upTo).join('')}</svg>`;
+          ctx.drawImage(await loadSvgImage(layer), 0, 0, cw, ch);
+          drawn = upTo;
+        }
+        if (track && track.requestFrame) track.requestFrame();
+        videoBtnText.textContent = `${Math.round((f / frames) * 100)}%`;
+        next += frameMs;
+        const wait = next - performance.now();
+        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      }
+      // Hold on the finished artwork. The canvas must be repainted, otherwise
+      // no frames are emitted and the hold is dropped from the video.
+      const finalFrame = await createImageBitmap(canvas);
+      for (let f = 0; f < holdSeconds * fps; f++) {
+        ctx.drawImage(finalFrame, 0, 0);
+        if (track && track.requestFrame) track.requestFrame();
+        next += frameMs;
+        const wait = next - performance.now();
+        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      }
+      recorder.stop();
+      await stopped;
+      downloadBlob(new Blob(chunks, { type: format.mime.split(';')[0] }), `art_timelapse.${format.ext}`);
+      showToast(`Exported ${format.ext.toUpperCase()} timelapse`, '🎬');
+    } catch (err) {
+      console.error('Video export failed:', err);
+      if (recorder.state !== 'inactive') recorder.stop();
+      showToast('Video export failed: ' + err.message, '⚠️');
+    } finally {
+      isRecordingVideo = false;
+      btnExportVideo.classList.remove('recording');
+      videoBtnText.textContent = 'Video';
+      stream.getTracks().forEach((t) => t.stop());
+    }
+  }
+
+  if (btnExportVideo) {
+    btnExportVideo.addEventListener('click', exportVideoTimelapse);
+  }
 
   // Animated SVG Timelapse Export
   if (btnExportAnim) {

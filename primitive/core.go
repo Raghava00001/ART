@@ -5,7 +5,34 @@ import (
 	"math"
 )
 
+// computeColor returns the colour that, blended at the given alpha over the
+// current canvas, best matches the target on the given scanlines.
 func computeColor(target, current *image.RGBA, lines []Scanline, alpha int) Color {
+	r, g, b, ok := idealColor(target, current, lines, alpha)
+	if !ok {
+		return Color{}
+	}
+	return Color{clampInt(r, 0, 255), clampInt(g, 0, 255), clampInt(b, 0, 255), alpha}
+}
+
+// computeColorPalette is computeColor restricted to a fixed palette. The
+// squared error is quadratic in the colour, so the palette entry nearest
+// (in RGB) to the unclamped ideal colour is the exact best choice.
+func computeColorPalette(target, current *image.RGBA, lines []Scanline, alpha int, palette Palette) Color {
+	if len(palette) == 0 {
+		return computeColor(target, current, lines, alpha)
+	}
+	r, g, b, ok := idealColor(target, current, lines, alpha)
+	if !ok {
+		return Color{}
+	}
+	c := palette.Nearest(r, g, b)
+	c.A = alpha
+	return c
+}
+
+// idealColor returns the unclamped least-squares colour for the scanlines.
+func idealColor(target, current *image.RGBA, lines []Scanline, alpha int) (int, int, int, bool) {
 	var rsum, gsum, bsum, count int64
 	a := 0x101 * 255 / alpha
 	for _, line := range lines {
@@ -25,12 +52,9 @@ func computeColor(target, current *image.RGBA, lines []Scanline, alpha int) Colo
 		}
 	}
 	if count == 0 {
-		return Color{}
+		return 0, 0, 0, false
 	}
-	r := clampInt(int(rsum/count)>>8, 0, 255)
-	g := clampInt(int(gsum/count)>>8, 0, 255)
-	b := clampInt(int(bsum/count)>>8, 0, 255)
-	return Color{r, g, b, alpha}
+	return int(rsum/count) >> 8, int(gsum/count) >> 8, int(bsum/count) >> 8, true
 }
 
 func copyLines(dst, src *image.RGBA, lines []Scanline) {

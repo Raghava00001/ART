@@ -30,8 +30,18 @@ Here are examples of artwork synthesized directly by the ART engine from sample 
 | <img src="examples/monalisa.png" width="200" alt="Mona Lisa reference"/> | <img src="assets/monalisa_triangles.png" width="200" alt="Mona Lisa Triangles"/> | **Mode 1: Geometric Triangles**<br>120 primitives with sharp planar facets capturing lighting and facial contours. |
 | <img src="examples/owl.png" width="200" alt="Owl reference"/> | <img src="assets/owl_beziers.png" width="200" alt="Owl Beziers"/> | **Mode 6: Variable Béziers**<br>120 calligraphic brush strokes with dynamic 0.5–16px width variation. |
 | <img src="examples/pyramids.png" width="200" alt="Pyramids reference"/> | <img src="assets/pyramids_cubics.png" width="200" alt="Pyramids Cubics"/> | **Mode 9: Cubic Bézier Splines**<br>120 4-point cubic curves capturing flowing silhouettes and natural horizons. |
+| <img src="examples/owl.png" width="200" alt="Owl reference"/> | <img src="assets/owl_hearts.png" width="200" alt="Owl Hearts"/> | **Mode 12: Hearts** *(new)*<br>200 hearts from the new shape pack, rotated and scaled by the optimizer. |
 
 ---
+
+## New in v2.1
+
+- **Multi-core browser engine**: the live web app now runs one copy of the Go WebAssembly engine per spare CPU core. Every step, all copies search in parallel and the best shape wins, then it's applied to every copy so they stay identical. On an 8-core laptop a 220-shape portrait went from **5.3 s to 1.9 s** at the same quality.
+- **Palette mode**: lock the artwork to a set of colors (Sunset, Neon, Pastel, Retro, Ocean, Mono, 6 colors picked *From Image* with k-means, or your own hex list). For each shape the engine picks the palette color with the lowest error; because the error is quadratic in the color, the nearest palette color to the ideal color is the exact best choice.
+- **Shape pack**: three new primitives, **Stars**, **Hexagons** and **Hearts** (modes 10–12), in the web app, the server and the CLI.
+- **Video timelapse export**: one click records the artwork being built as an MP4 (or WebM where MP4 isn't supported), 1080px, ready for Instagram or LinkedIn.
+- **Precision moves**: half of all hill-climbing mutations are now small nudges (0.15× a normal move), so vertices and edges settle exactly on image contours. Measured on the sample portrait, this cuts the final error by about 3–4% at the same number of shapes (triangles 89.6% → 90.0% match), for every shape type.
+- **Refine and Focus Brush in the browser**: "+50 Detail Shapes" now continues the current artwork in the WebAssembly engine instead of starting over, and the focus brush mask is honoured there too.
 
 ## What We Built: Key Innovations & Enhancements
 
@@ -159,10 +169,11 @@ art -gui -port 8080
 
 Open `http://localhost:8080` in any web browser:
 - **Drag & Drop** any photo or click the sample portrait to load instantly.
-- **Select Primitives**: Choose from 10 geometric and calligraphic modes.
+- **Select Primitives**: Choose from 13 geometric, calligraphic and icon modes (stars, hexagons, hearts).
+- **Color Palette**: Restrict the artwork to a preset, image-derived or custom palette.
 - **Priority Brush**: Paint over focal areas (eyes, mouth, signature lines) to concentrate detail.
 - **A/B Split Wipe**: Slide the interactive divider to inspect raster vs. vector accuracy.
-- **Export**: Download crisp scalable SVG vectors, transparent PNGs, or upscaled 4K master prints.
+- **Export**: Download crisp scalable SVG vectors, transparent PNGs, upscaled 4K master prints, or an MP4/WebM video timelapse.
 
 #### Web Studio Keyboard Shortcuts
 
@@ -192,6 +203,9 @@ To generate both a vector SVG and a high-resolution PNG simultaneously:
 
 ```bash
 art -i input.jpg -o output.svg -o output.png -n 200 -m 9 -s 2048 -pyramid
+
+# Hearts in a retro palette
+art -i input.jpg -o hearts.png -n 250 -m 12 -palette "#264653,#2a9d8f,#e9c46a,#f4a261,#e76f51,#f1faee"
 ```
 
 #### CLI Options Reference
@@ -211,6 +225,7 @@ art -i input.jpg -o output.svg -o output.png -n 200 -m 9 -s 2048 -pyramid
 | `-rep` | `0` | Extra shape refinement steps per iteration |
 | `-nth` | `1` | Save every Nth frame when `%d` is in the output path |
 | `-bg` | `""` | Background color hex (defaults to average image color) |
+| `-palette` | `""` | Restrict colors to a palette, e.g. `"#264653,#2a9d8f,#e9c46a,#f4a261,#e76f51"` |
 | `-j` | `0` | Number of parallel worker threads (default uses all CPU cores) |
 | `-v` | `false` | Verbose progress logging |
 | `-vv` | `false` | Extra verbose debugging output |
@@ -231,6 +246,9 @@ art -i input.jpg -o output.svg -o output.png -n 200 -m 9 -s 2048 -pyramid
 | **7** | Rotated Ellipses | Tilted ellipses capturing organic curvature |
 | **8** | Polygons | Convex 4-sided polygonal shards |
 | **9** | Cubic Béziers | 4-point cubic spline curves with calligraphic width for hair and contours |
+| **10** | Stars | Rotatable five-pointed stars with a mutable inner radius |
+| **11** | Hexagons | Rotatable regular hexagons, a honeycomb / mosaic look |
+| **12** | Hearts | Near-upright hearts for playful portraits |
 
 ---
 

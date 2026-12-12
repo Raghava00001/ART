@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=antigravity_v9_refine">
+  <link rel="stylesheet" href="style.css?v=v12_palette">
 </head>
 <body>
   <!-- Ambient Interactive Particle Stardust (Antigravity Liftoff Atmosphere) -->
@@ -183,7 +183,7 @@
           <div class="panel-card">
             <div class="card-header">
               <span class="card-label">Primitive Geometry</span>
-              <span class="card-meta">10 Primitives</span>
+              <span class="card-meta">13 Primitives</span>
             </div>
             <div class="mode-grid" id="mode-grid" role="radiogroup" aria-label="Primitive Shape Selection">
               <button class="mode-chip active" data-mode="1" role="radio" aria-checked="true">
@@ -231,12 +231,79 @@
                 <span class="mode-title">Polygons</span>
                 <span class="mode-kbd">9</span>
               </button>
+              <button class="mode-chip" data-mode="10" role="radio" aria-checked="false" title="Five-pointed stars">
+                <span class="mode-icon">★</span>
+                <span class="mode-title">Stars</span>
+                <span class="mode-kbd mode-new">new</span>
+              </button>
+              <button class="mode-chip" data-mode="11" role="radio" aria-checked="false" title="Regular hexagons">
+                <span class="mode-icon">⬢</span>
+                <span class="mode-title">Hexagons</span>
+                <span class="mode-kbd mode-new">new</span>
+              </button>
+              <button class="mode-chip" data-mode="12" role="radio" aria-checked="false" title="Hearts">
+                <span class="mode-icon">♥</span>
+                <span class="mode-title">Hearts</span>
+                <span class="mode-kbd mode-new">new</span>
+              </button>
               <button class="mode-chip" data-mode="0" role="radio" aria-checked="false">
                 <span class="mode-icon">✦</span>
                 <span class="mode-title">Combo All</span>
                 <span class="mode-kbd">0</span>
               </button>
             </div>
+          </div>
+
+          <!-- Color Palette (palette mode) -->
+          <div class="panel-card">
+            <div class="card-header">
+              <span class="card-label">Color Palette</span>
+              <span class="card-meta" id="palette-meta">Original colors</span>
+            </div>
+            <div class="presets-row" id="palette-pills" role="radiogroup" aria-label="Color palette">
+              <button class="preset-pill palette-pill active" data-palette="" role="radio" aria-checked="true" title="Use the photo's own colors">
+                <span class="preset-dot palette-dot-rainbow"></span>
+                Original
+              </button>
+              <button class="preset-pill palette-pill" data-palette="image" role="radio" aria-checked="false" title="6 colors picked from your image">
+                <span class="preset-dot palette-dot-image"></span>
+                From Image
+              </button>
+              <button class="preset-pill palette-pill" data-palette="#0b1d51,#725cff,#ff6f91,#ff9671,#ffc75f,#f9f871" role="radio" aria-checked="false">
+                <span class="preset-dot" style="background: linear-gradient(90deg,#725cff,#ff6f91,#ffc75f);"></span>
+                Sunset
+              </button>
+              <button class="preset-pill palette-pill" data-palette="#0d0221,#261447,#ff3864,#2de2e6,#f6019d,#fcee0c" role="radio" aria-checked="false">
+                <span class="preset-dot" style="background: linear-gradient(90deg,#ff3864,#2de2e6,#fcee0c);"></span>
+                Neon
+              </button>
+              <button class="preset-pill palette-pill" data-palette="#fdf6e3,#ffd6e0,#c1e1c1,#a7c7e7,#fff1a8,#e3c6f3,#5b5f7a" role="radio" aria-checked="false">
+                <span class="preset-dot" style="background: linear-gradient(90deg,#ffd6e0,#a7c7e7,#c1e1c1);"></span>
+                Pastel
+              </button>
+              <button class="preset-pill palette-pill" data-palette="#264653,#2a9d8f,#e9c46a,#f4a261,#e76f51,#f1faee" role="radio" aria-checked="false">
+                <span class="preset-dot" style="background: linear-gradient(90deg,#2a9d8f,#e9c46a,#e76f51);"></span>
+                Retro
+              </button>
+              <button class="preset-pill palette-pill" data-palette="#03045e,#0077b6,#00b4d8,#90e0ef,#caf0f8,#f8f9fa" role="radio" aria-checked="false">
+                <span class="preset-dot" style="background: linear-gradient(90deg,#03045e,#00b4d8,#caf0f8);"></span>
+                Ocean
+              </button>
+              <button class="preset-pill palette-pill" data-palette="#000000,#3a3a3a,#7a7a7a,#bdbdbd,#ffffff" role="radio" aria-checked="false">
+                <span class="preset-dot" style="background: linear-gradient(90deg,#000,#7a7a7a,#fff);"></span>
+                Mono
+              </button>
+              <button class="preset-pill palette-pill" data-palette="custom" role="radio" aria-checked="false" title="Type your own hex colors">
+                <span class="preset-dot palette-dot-custom"></span>
+                Custom
+              </button>
+            </div>
+            <div class="palette-custom hidden" id="palette-custom-wrap">
+              <label for="palette-custom-input" class="palette-custom-label">Hex colors, comma separated (2–32)</label>
+              <input type="text" id="palette-custom-input" class="palette-custom-input font-mono" spellcheck="false"
+                     placeholder="#1b1b3a, #ff6b6b, #ffd93d, #6bcbef" value="#1b1b3a, #ff6b6b, #ffd93d, #6bcbef, #f7f7f7">
+            </div>
+            <div class="palette-strip" id="palette-strip" aria-label="Active palette colors"></div>
           </div>
 
           <!-- Synthesis Engine Controls -->
@@ -375,6 +442,14 @@
                 <polygon points="5 3 19 12 5 21 5 3"/>
               </svg>
               <span>Animated SVG</span>
+            </button>
+
+            <button id="btn-export-video" class="btn btn-secondary btn-compact" title="Download a video timelapse of the artwork being built (MP4 or WebM)">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="2" y="5" width="14" height="14" rx="2"/>
+                <polygon points="16 10 22 6 22 18 16 14"/>
+              </svg>
+              <span id="video-btn-text">Video</span>
             </button>
 
             <button id="btn-export-png" class="btn btn-secondary btn-compact" title="Download High-Res PNG">
@@ -742,6 +817,6 @@
   <div class="toast-shelf" id="toast-shelf" aria-live="polite"></div>
 
   <script src="wasm_exec.js"></script>
-  <script src="app.js?v=v11_static_fix"></script>
+  <script src="app.js?v=v13_precision"></script>
 </body>
 </html>

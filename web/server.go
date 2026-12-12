@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -130,6 +131,7 @@ type StartRequest struct {
 	Continue   bool   `json:"continue,omitempty"`  // continue synthesis on existing model without restarting
 	ImageData  string `json:"imageData,omitempty"` // optional base64 data uri
 	MaskData   string `json:"maskData,omitempty"`  // optional base64 user priority mask
+	Palette    string `json:"palette,omitempty"`   // optional comma-separated hex colours
 }
 
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
@@ -270,8 +272,13 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		req.OutputSize = 8192
 	}
 
-	if req.Mode < 0 || req.Mode > 9 {
+	if req.Mode < 0 || req.Mode > int(primitive.ShapeTypeHeart) {
 		req.Mode = 1
+	}
+
+	if _, err := primitive.ParsePalette(req.Palette); err != nil {
+		http.Error(w, "Invalid palette: "+err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	if req.Alpha < 0 {
@@ -497,8 +504,16 @@ func (s *Server) runWorkerTask(rawInput image.Image, req StartRequest, cancel ch
 
 		bg := primitive.MakeColor(primitive.AverageImageColor(initialInput))
 		bgHex = fmt.Sprintf("#%02x%02x%02x", bg.R, bg.G, bg.B)
-		workers := 4
-		model = primitive.NewModel(initialInput, bg, outputSize, workers)
+		model = primitive.NewModel(initialInput, bg, outputSize, engineWorkers())
+	}
+
+	// Palette mode: restrict shapes (and, on a fresh canvas, the background)
+	// to the requested colours. Already validated in handleStart.
+	palette, _ := primitive.ParsePalette(req.Palette)
+	model.SetPalette(palette)
+	if !isContinued {
+		bg := model.Background
+		bgHex = fmt.Sprintf("#%02x%02x%02x", bg.R, bg.G, bg.B)
 	}
 
 	// Decode optional user focus brush mask
@@ -628,6 +643,19 @@ func (s *Server) runWorkerTask(rawInput image.Image, req StartRequest, cancel ch
 
 // securityHeadersMiddleware injects defense-in-depth HTTP headers against MIME sniffing,
 // clickjacking, unauthorized embedding, and malicious external script inclusion.
+// engineWorkers returns how many search goroutines to run per synthesis:
+// one per CPU core, capped so a single request cannot monopolise a big host.
+func engineWorkers() int {
+	n := runtime.NumCPU()
+	if n < 1 {
+		return 1
+	}
+	if n > 16 {
+		return 16
+	}
+	return n
+}
+
 // handleHealth lets the web client detect that the Go backend is present.
 // Static hosts (GitHub Pages) have no such endpoint, so the client falls
 // back to the in-browser WebAssembly engine without hitting other /api routes.

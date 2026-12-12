@@ -1,83 +1,97 @@
-// ART Studio — WebAssembly Synthesis Worker
-// Runs Go Primitive Engine inside a background Web Worker
+// ART Studio — WebAssembly engine worker
+//
+// Each Web Worker runs its own copy of the Go engine. The page runs several of
+// these in parallel (one per spare CPU core) and coordinates them:
+//   init   → every copy loads the same image/settings with a different seed
+//   search → every copy proposes its best next shape
+//   apply  → the page sends the winning shape to every copy, keeping them identical
+//
+// Protocol: the page posts { id, action, ...args }, the worker replies
+// { id, ok: true, result } or { id, ok: false, error }.
 importScripts('wasm_exec.js');
 
-const go = new Go();
-let isWasmLoaded = false;
-let isRunning = false;
+let ready = null;
 
-async function initWasm() {
-  try {
-    const wasmResponse = await fetch('primitive.wasm');
-    const wasmBytes = await wasmResponse.arrayBuffer();
-    const wasmModule = await WebAssembly.instantiate(wasmBytes, go.importObject);
-    go.run(wasmModule.instance);
-    isWasmLoaded = true;
-    postMessage({ type: 'wasm_ready' });
-  } catch (err) {
-    console.warn('Web Worker WebAssembly load notice:', err);
-    postMessage({ type: 'wasm_error', error: err.message });
-  }
+function boot(module) {
+  if (ready) return ready;
+  ready = (async () => {
+    const go = new Go();
+    let instance;
+    if (module) {
+      instance = await WebAssembly.instantiate(module, go.importObject);
+    } else {
+      const res = await fetch('primitive.wasm');
+      const bytes = await res.arrayBuffer();
+      ({ instance } = await WebAssembly.instantiate(bytes, go.importObject));
+    }
+    go.run(instance); // registers the primitive* functions on self
+    if (typeof self.primitiveSearch !== 'function') {
+      throw new Error('WebAssembly engine did not register its functions');
+    }
+  })();
+  return ready;
 }
 
-initWasm();
+function unwrap(res) {
+  if (res && res.error) throw new Error(res.error);
+  return res;
+}
+
+const handlers = {
+  async boot({ module }) {
+    await boot(module);
+    return { ready: true };
+  },
+
+  async init(p) {
+    await boot();
+    return unwrap(self.primitiveInit(
+      p.imageData,
+      p.mode ?? 1,
+      p.count || 100,
+      p.alpha ?? 128,
+      p.repeat ?? 1,
+      p.resolution || 256,
+      p.pyramid !== false,
+      p.palette || '',
+      p.seed || 0,
+      p.maskData || ''
+    ));
+  },
+
+  async extend({ count, maskData }) {
+    return unwrap(self.primitiveExtend(count || 50, maskData || ''));
+  },
+
+  async search({ share }) {
+    return unwrap(self.primitiveSearch(share || 1));
+  },
+
+  async apply({ shape, alpha, nps }) {
+    return unwrap(self.primitiveApply(shape, alpha, nps || 0));
+  },
+
+  async finish() {
+    return unwrap(self.primitiveFinish());
+  },
+
+  async stop() {
+    if (typeof self.primitiveStop === 'function') self.primitiveStop();
+    return true;
+  },
+};
 
 self.onmessage = async (e) => {
-  const { action, payload } = e.data;
-
-  if (action === 'start') {
-    if (!isWasmLoaded) {
-      postMessage({ type: 'wasm_not_ready' });
-      return;
-    }
-
-    try {
-      const initRes = self.primitiveInit(
-        payload.imageData || payload.image,
-        (payload.mode !== undefined && payload.mode !== null) ? payload.mode : 1,
-        payload.count || 100,
-        (payload.alpha !== undefined && payload.alpha !== null) ? payload.alpha : 128,
-        (payload.repeat !== undefined && payload.repeat !== null) ? payload.repeat : 1,
-        payload.resolution || 256,
-        payload.pyramid !== false
-      );
-
-      if (initRes && initRes.error) {
-        postMessage({ type: 'error', error: initRes.error });
-        return;
-      }
-
-      postMessage({ type: 'init', ...initRes });
-
-      isRunning = true;
-      while (isRunning) {
-        const stepRes = self.primitiveStep();
-        if (stepRes.done) {
-          postMessage({ type: 'done', ...stepRes });
-          isRunning = false;
-          break;
-        }
-
-        postMessage({ type: 'shape', ...stepRes });
-
-        // Yield execution periodically to maintain responsive event handling and stop commands
-        if (stepRes.frame % 3 === 0) {
-          await new Promise((r) => setTimeout(r, 0));
-        }
-      }
-    } catch (err) {
-      console.error('Error during WebAssembly synthesis:', err);
-      postMessage({ type: 'error', error: err.message });
-    }
-  } else if (action === 'stop') {
-    isRunning = false;
-    if (typeof self.primitiveStop === 'function') {
-      self.primitiveStop();
-    }
-    postMessage({ type: 'cancelled' });
-  } else if (action === 'getSvg') {
-    if (typeof self.primitiveGetSvg === 'function') {
-      postMessage({ type: 'svg', svg: self.primitiveGetSvg() });
-    }
+  const { id, action, ...args } = e.data || {};
+  const handler = handlers[action];
+  if (!handler) {
+    postMessage({ id, ok: false, error: `unknown action ${action}` });
+    return;
+  }
+  try {
+    const result = await handler(args);
+    postMessage({ id, ok: true, result });
+  } catch (err) {
+    postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) });
   }
 };

@@ -23,4 +23,7 @@ const (
 	ShapeTypeRotatedEllipse
 	ShapeTypePolygon
 	ShapeTypeCubic
+	ShapeTypeStar
+	ShapeTypeHexagon
+	ShapeTypeHeart
 )

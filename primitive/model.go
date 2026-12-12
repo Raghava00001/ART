@@ -27,6 +27,27 @@ type Model struct {
 	Saliency   *SaliencyMap // edge gradient map for facial feature clarity
 	Progress   float64      // synthesis progress [0.0..1.0] for scale annealing
 	UserMask   image.Image  // optional user priority brush mask
+	Palette    Palette      // optional fixed colour palette for every shape
+
+	seed      int64 // non-zero: deterministic worker RNG seeds (see SetSeed)
+	seedEpoch int
+}
+
+// SetPalette restricts all future shapes to the given colours. When called
+// before any shape is added, the background is snapped to the palette too.
+func (model *Model) SetPalette(p Palette) {
+	model.Palette = p
+	for _, w := range model.Workers {
+		w.Palette = p
+	}
+	if len(p) == 0 || len(model.Shapes) > 0 {
+		return
+	}
+	model.Background = p.Snap(model.Background)
+	model.Current = uniformRGBA(model.Target.Bounds(), model.Background.NRGBA())
+	model.Score = differenceFull(model.Target, model.Current)
+	model.Context = model.newContext()
+	model.ErrMap.Update(model.Target, model.Current)
 }
 
 func NewModel(target image.Image, background Color, size, numWorkers int) *Model {
@@ -128,8 +149,10 @@ func (model *Model) SetTarget(target image.Image) {
 		worker := NewWorker(model.Target)
 		worker.Saliency = model.Saliency
 		worker.Progress = model.Progress
+		worker.Palette = model.Palette
 		model.Workers = append(model.Workers, worker)
 	}
+	model.reseedWorkers()
 }
 
 func (model *Model) newContext() *gg.Context {
@@ -312,7 +335,7 @@ func applyTactileTexture(img *image.RGBA, w, h int, texture string) {
 func (model *Model) Add(shape Shape, alpha int) {
 	before := copyRGBA(model.Current)
 	lines := shape.Rasterize()
-	color := computeColor(model.Target, model.Current, lines, alpha)
+	color := computeColorPalette(model.Target, model.Current, lines, alpha, model.Palette)
 	drawLines(model.Current, color, lines)
 	score := differencePartial(model.Target, before, model.Current, model.Score, lines)
 
@@ -378,6 +401,7 @@ func (model *Model) runWorkers(t ShapeType, a, n, age, m int) *State {
 		worker.ErrMap = model.ErrMap
 		worker.Progress = model.Progress
 		worker.Saliency = model.Saliency
+		worker.Palette = model.Palette
 		go model.runWorker(worker, t, a, n, age, wm, ch)
 	}
 	var bestEnergy float64
