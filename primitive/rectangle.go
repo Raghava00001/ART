@@ -2,7 +2,6 @@ package primitive
 
 import (
 	"fmt"
-	"math"
 
 	"github.com/fogleman/gg"
 )
@@ -159,52 +158,13 @@ func (r *RotatedRectangle) Valid() bool {
 }
 
 func (r *RotatedRectangle) Rasterize() []Scanline {
-	w := r.Worker.W
-	h := r.Worker.H
 	sx, sy := float64(r.Sx), float64(r.Sy)
 	angle := radians(float64(r.Angle))
-	rx1, ry1 := rotate(-sx/2, -sy/2, angle)
-	rx2, ry2 := rotate(sx/2, -sy/2, angle)
-	rx3, ry3 := rotate(sx/2, sy/2, angle)
-	rx4, ry4 := rotate(-sx/2, sy/2, angle)
-	x1, y1 := int(rx1)+r.X, int(ry1)+r.Y
-	x2, y2 := int(rx2)+r.X, int(ry2)+r.Y
-	x3, y3 := int(rx3)+r.X, int(ry3)+r.Y
-	x4, y4 := int(rx4)+r.X, int(ry4)+r.Y
-	miny := minInt(y1, minInt(y2, minInt(y3, y4)))
-	maxy := maxInt(y1, maxInt(y2, maxInt(y3, y4)))
-	n := maxy - miny + 1
-	min := make([]int, n)
-	max := make([]int, n)
-	for i := range min {
-		min[i] = w
+	var xs, ys [4]float64
+	for i, c := range [4][2]float64{{-sx / 2, -sy / 2}, {sx / 2, -sy / 2}, {sx / 2, sy / 2}, {-sx / 2, sy / 2}} {
+		rx, ry := rotate(c[0], c[1], angle)
+		xs[i], ys[i] = rx+float64(r.X), ry+float64(r.Y)
 	}
-	xs := []int{x1, x2, x3, x4, x1}
-	ys := []int{y1, y2, y3, y4, y1}
-	// TODO: this could be better probably
-	for i := 0; i < 4; i++ {
-		x, y := float64(xs[i]), float64(ys[i])
-		dx, dy := float64(xs[i+1]-xs[i]), float64(ys[i+1]-ys[i])
-		count := int(math.Sqrt(dx*dx+dy*dy)) * 2
-		for j := 0; j < count; j++ {
-			t := float64(j) / float64(count-1)
-			xi := int(x + dx*t)
-			yi := int(y+dy*t) - miny
-			min[yi] = minInt(min[yi], xi)
-			max[yi] = maxInt(max[yi], xi)
-		}
-	}
-	lines := r.Worker.Lines[:0]
-	for i := 0; i < n; i++ {
-		y := miny + i
-		if y < 0 || y >= h {
-			continue
-		}
-		a := maxInt(min[i], 0)
-		b := minInt(max[i], w-1)
-		if b >= a {
-			lines = append(lines, Scanline{y, a, b, 0xffff})
-		}
-	}
-	return lines
+	lines := rasterizeConvex(xs[:], ys[:], r.Worker.Lines[:0])
+	return cropScanlines(lines, r.Worker.W, r.Worker.H)
 }

@@ -108,7 +108,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let currentImageData = null;
   let eventSource = null;
   let isRunning = false;
-  let shapeCountTarget = 220;
+  let shapeCountTarget = 400;
   let currentDimensions = { width: 1024, height: 1024, bg: '#090a0d' };
   let wipeRatio = 0.5;
   let isDraggingWipe = false;
@@ -190,8 +190,12 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // Bump with every engine change: worker.js and primitive.wasm are cached by
+  // browsers and GitHub Pages, and an old engine must never meet a new page.
+  const ENGINE_VERSION = 'v16_studio';
+
   function makeEngineWorker() {
-    const w = new Worker('worker.js?v=v13_precision');
+    const w = new Worker(`worker.js?v=${ENGINE_VERSION}`);
     w._seq = 0;
     w._pending = new Map();
     w.onmessage = (e) => {
@@ -210,7 +214,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function compileEngineModule() {
-    const url = 'primitive.wasm';
+    const url = `primitive.wasm?v=${ENGINE_VERSION}`;
     if (WebAssembly.compileStreaming) {
       try {
         return await WebAssembly.compileStreaming(fetch(url));
@@ -767,9 +771,9 @@ document.addEventListener('DOMContentLoaded', () => {
   function updateRefineButtonLabel() {
     if (!btnRefineText) return;
     if (hasUserMask) {
-      btnRefineText.textContent = '+50 Detail Shapes (Focus Region)';
+      btnRefineText.textContent = '+100 Detail Shapes (Focus Region)';
     } else {
-      btnRefineText.textContent = '+50 Detail Shapes';
+      btnRefineText.textContent = '+100 Detail Shapes';
     }
   }
 
@@ -786,21 +790,38 @@ document.addEventListener('DOMContentLoaded', () => {
   // ========================================================================
 
   const presetsConfig = {
-    mosaic: { mode: 1, count: 220, alpha: 128, repeat: 1, res: 384, pyramid: true, name: 'Geometric Mosaic' },
-    curves: { mode: 6, count: 180, alpha: 128, repeat: 1, res: 384, pyramid: true, name: 'Fluid Béziers' },
-    cubic: { mode: 9, count: 200, alpha: 120, repeat: 1, res: 384, pyramid: true, name: 'Cubic Ribbons' },
+    mosaic: { mode: 1, count: 400, alpha: 128, repeat: 1, res: 384, pyramid: true, name: 'Geometric Mosaic' },
+    curves: { mode: 6, count: 350, alpha: 128, repeat: 1, res: 384, pyramid: true, name: 'Fluid Béziers' },
+    cubic: { mode: 9, count: 350, alpha: 120, repeat: 1, res: 384, pyramid: true, name: 'Cubic Ribbons' },
     minimal: { mode: 2, count: 90, alpha: 180, repeat: 0, res: 256, pyramid: false, name: 'Minimalist' },
-    fidelity: { mode: 0, count: 350, alpha: 100, repeat: 2, res: 512, pyramid: true, name: 'High Fidelity' }
+    fidelity: { mode: 0, count: 800, alpha: 100, repeat: 2, res: 512, pyramid: true, name: 'High Fidelity' },
+    // Max Detail runs on the Go server only: tens of thousands of shapes would
+    // take far too long in the browser. It stops as soon as the target is met.
+    max: { mode: 1, count: 30000, target: 97, alpha: 128, repeat: 1, res: 512, pyramid: true, name: 'Max Detail · 97%', backendOnly: true }
   };
 
-  presetPills.forEach(pill => {
-    pill.addEventListener('click', () => {
-      presetPills.forEach(p => p.classList.remove('active'));
-      pill.classList.add('active');
+  // Set by the Max Detail preset: { count, target }. Cleared by any manual change.
+  let maxDetail = null;
 
+  function clearMaxDetail() {
+    if (!maxDetail) return;
+    maxDetail = null;
+    valCount.textContent = inputCount.value;
+    metricShapes.textContent = `0 / ${inputCount.value}`;
+  }
+
+  presetPills.forEach(pill => {
+    pill.addEventListener('click', async () => {
       const presetKey = pill.getAttribute('data-preset');
       const cfg = presetsConfig[presetKey];
       if (!cfg) return;
+      if (cfg.backendOnly && !(await hasBackend())) {
+        showToast('Max Detail runs on the desktop app: install Go and run "art -gui", then open localhost:8080', '⚠️');
+        return;
+      }
+
+      presetPills.forEach(p => p.classList.remove('active'));
+      pill.classList.add('active');
 
       selectMode(cfg.mode);
       inputCount.value = cfg.count;
@@ -825,6 +846,15 @@ document.addEventListener('DOMContentLoaded', () => {
       togglePyramid.checked = cfg.pyramid;
       headerPyramidDisplay.textContent = cfg.pyramid ? 'Pyramid On' : 'Pyramid Off';
 
+      if (cfg.target) {
+        maxDetail = { count: cfg.count, target: cfg.target };
+        valCount.textContent = `≤${cfg.count.toLocaleString()}`;
+        metricShapes.textContent = `0 / ${cfg.count.toLocaleString()}`;
+      } else {
+        maxDetail = null;
+      }
+
+      refreshDetailUi();
       showToast(`Applied preset: ${cfg.name}`);
     });
   });
@@ -854,6 +884,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // ========================================================================
 
   inputCount.addEventListener('input', (e) => {
+    clearMaxDetail();
     shapeCountTarget = parseInt(e.target.value);
     valCount.textContent = shapeCountTarget;
     metricShapes.textContent = `0 / ${shapeCountTarget}`;
@@ -875,6 +906,143 @@ document.addEventListener('DOMContentLoaded', () => {
   togglePyramid.addEventListener('change', (e) => {
     headerPyramidDisplay.textContent = e.target.checked ? 'Pyramid On' : 'Pyramid Off';
   });
+
+  // ========================================================================
+  // Detail levels, time estimate and setting hints
+  // ========================================================================
+
+  // Shape count, grid and depth that measured fastest for each quality level.
+  const detailLevels = {
+    sketch: { count: 200, res: 320, repeat: 1 },
+    balanced: { count: 400, res: 384, repeat: 1 },
+    detailed: { count: 800, res: 448, repeat: 1 },
+    ultra: { count: 1500, res: 512, repeat: 1 }
+  };
+  const detailButtons = document.querySelectorAll('.detail-level');
+  const detailEstimate = document.getElementById('detail-estimate');
+  const advancedSummary = document.getElementById('advanced-summary');
+  const hintRes = document.getElementById('hint-res');
+  const hintRepeat = document.getElementById('hint-repeat');
+
+  // Smallest grid a given number of shapes can make use of: a finer grid only
+  // costs time (work grows with the square of the grid) until shapes get small.
+  function recommendedGrid(count) {
+    if (count <= 250) return 320;
+    if (count <= 600) return 384;
+    if (count <= 1000) return 448;
+    return 512;
+  }
+
+  // Relative cost per shape compared with triangles (measured with the CLI).
+  const modeCost = { 0: 3, 1: 1, 2: 1, 3: 1.2, 4: 1.2, 5: 1.8, 6: 1.5, 7: 5, 8: 3.5, 9: 1.5, 10: 3, 11: 3, 12: 3 };
+  // Milliseconds per triangle at a 384px grid. Starts as a guess from the
+  // core count and is re-measured after every completed run.
+  let msPerUnit = 10 * 6 / Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
+  let lastRunParams = null;
+
+  function workUnits(count, res, mode, repeat) {
+    const depthFactor = (1 + Math.max(0, repeat)) / 2;
+    return count * Math.pow(res / 384, 2) * (modeCost[mode] || 1.5) * depthFactor;
+  }
+
+  function formatDuration(seconds) {
+    if (seconds < 1) return '< 1 s';
+    if (seconds < 90) return `≈ ${Math.round(seconds)} s`;
+    return `≈ ${Math.round(seconds / 60)} min`;
+  }
+
+  function updateEstimate() {
+    if (!detailEstimate) return;
+    if (maxDetail) {
+      detailEstimate.textContent = '10+ min';
+      return;
+    }
+    const units = workUnits(parseInt(inputCount.value), parseInt(inputRes.value), currentMode, parseInt(inputRepeat.value));
+    detailEstimate.textContent = formatDuration(units * msPerUnit / 1000);
+  }
+
+  function setHint(el, text, fixRes) {
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('is-warning', fixRes !== undefined);
+    if (fixRes !== undefined) {
+      const fix = document.createElement('button');
+      fix.type = 'button';
+      fix.className = 'hint-fix';
+      fix.dataset.res = String(fixRes);
+      fix.textContent = `Use ${fixRes}px`;
+      el.appendChild(fix);
+    }
+  }
+
+  function refreshDetailUi() {
+    const count = maxDetail ? maxDetail.count : parseInt(inputCount.value);
+    const res = parseInt(inputRes.value);
+    const depth = parseInt(inputRepeat.value);
+    const rec = recommendedGrid(count);
+
+    if (res > rec + 64) {
+      const slower = (Math.pow(res / rec, 2)).toFixed(1);
+      setHint(hintRes, `${res}px is more than ${count.toLocaleString()} shapes can use: about ${slower}× slower, not sharper.`, rec);
+    } else if (res < rec - 64) {
+      setHint(hintRes, `Too coarse for ${count.toLocaleString()} shapes: small details will blur.`, rec);
+    } else {
+      setHint(hintRes, `The resolution shapes are fitted at. ${rec}px suits ${count.toLocaleString()} shapes.`);
+    }
+
+    if (hintRepeat) {
+      hintRepeat.textContent = depth >= 3
+        ? `Depth ${depth} is about ${((1 + depth) / 2).toFixed(1)}× slower for roughly 1% more accuracy. More shapes help far more.`
+        : 'How hard each shape is searched for. Above 2 it gets much slower for about 1% more accuracy.';
+      hintRepeat.classList.toggle('is-warning', depth >= 3);
+    }
+
+    if (advancedSummary) {
+      advancedSummary.textContent = `α${inputAlpha.value} · depth ${depth} · ${res}px${togglePyramid.checked ? '' : ' · no pyramid'}`;
+    }
+
+    detailButtons.forEach(btn => {
+      const lvl = detailLevels[btn.dataset.level];
+      const on = !maxDetail && lvl.count === parseInt(inputCount.value) && lvl.res === res && lvl.repeat === depth;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+
+    updateEstimate();
+  }
+
+  function setSliderValue(slider, value) {
+    slider.value = value;
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  detailButtons.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const lvl = detailLevels[btn.dataset.level];
+      if (!lvl) return;
+      setSliderValue(inputCount, lvl.count);
+      setSliderValue(inputRes, lvl.res);
+      setSliderValue(inputRepeat, lvl.repeat);
+      if (!togglePyramid.checked) {
+        togglePyramid.checked = true;
+        togglePyramid.dispatchEvent(new Event('change'));
+      }
+      refreshDetailUi();
+    });
+  });
+
+  if (hintRes) {
+    hintRes.addEventListener('click', (e) => {
+      const fix = e.target.closest('.hint-fix');
+      if (!fix) return;
+      setSliderValue(inputRes, parseInt(fix.dataset.res));
+    });
+  }
+
+  [inputCount, inputAlpha, inputRepeat, inputRes].forEach(el => el.addEventListener('input', refreshDetailUi));
+  togglePyramid.addEventListener('change', refreshDetailUi);
+  modeChips.forEach(chip => chip.addEventListener('click', updateEstimate));
+  refreshDetailUi();
 
   // ========================================================================
   // Image Loading & Reference Card Presentation
@@ -1028,7 +1196,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
-    const shapeBudget = isContinue ? 50 : parseInt(inputCount.value);
+    const shapeBudget = isContinue ? 100 : (maxDetail ? maxDetail.count : parseInt(inputCount.value));
     const payload = {
       count: shapeBudget,
       mode: currentMode,
@@ -1040,13 +1208,15 @@ document.addEventListener('DOMContentLoaded', () => {
       continue: isContinue,
       imageData: currentImageData,
       palette: getActivePalette(),
+      targetMatch: (!isContinue && maxDetail) ? maxDetail.target : 0,
       maskData: hasUserMask && maskCanvas ? maskCanvas.toDataURL('image/png') : ''
     };
+    lastRunParams = { count: payload.count, res: payload.resolution, mode: payload.mode, repeat: payload.repeat, isContinue, maxDetail: !!payload.targetMatch };
 
     setRunningState(true);
     if (isContinue) {
-      statusHint.textContent = hasUserMask ? 'Refining focus regions (+50 micro-shapes)...' : 'Refining high-frequency details (+50 shapes)...';
-      showToast(hasUserMask ? 'Packing 50 focus-priority micro-shapes...' : 'Adding 50 refinement shapes...');
+      statusHint.textContent = hasUserMask ? 'Refining focus regions (+100 micro-shapes)...' : 'Refining high-frequency details (+100 shapes)...';
+      showToast(hasUserMask ? 'Packing 100 focus-priority micro-shapes...' : 'Adding 100 refinement shapes...');
     } else {
       statusHint.textContent = hasUserMask ? 'Synthesizing with Focus Priority Mask...' : 'Synthesizing vector primitives...';
       emptyState.classList.add('hidden');
@@ -1074,6 +1244,9 @@ document.addEventListener('DOMContentLoaded', () => {
         eventSource.close();
         eventSource = null;
       }
+
+      // Browser engines can't do Max Detail's tens of thousands of shapes in reasonable time.
+      if (payload.count > 1500) payload.count = 1500;
 
       if (await bootEnginePool()) {
         console.log(`Running via Go WebAssembly engine on ${enginePool.size} core(s)`);
@@ -1571,6 +1744,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function handleDone(data) {
     setRunningState(false);
+    // Re-measure this device's speed so the Detail card's estimate stays honest.
+    const run = lastRunParams;
+    if (run && !run.isContinue && !run.maxDetail && data.duration > 0.5 && data.total >= run.count) {
+      const units = workUnits(run.count, run.res, run.mode, run.repeat);
+      if (units > 0) {
+        msPerUnit = (data.duration * 1000) / units;
+        updateEstimate();
+      }
+    }
     progressBarFill.style.width = '100%';
     const matchPct = Math.max(0, Math.min(100, (1 - data.score * 1.8) * 100)).toFixed(1);
     if (metricFidelity) {
@@ -1578,7 +1760,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     metricScore.textContent = `RMSE ${data.score.toFixed(4)}`;
     metricTime.textContent = `${data.duration.toFixed(2)}s`;
-    statusHint.textContent = `Completed in ${data.duration.toFixed(2)}s — ${matchPct}% fidelity`;
+    statusHint.textContent = `Completed in ${data.duration.toFixed(2)}s — ${matchPct}% fidelity` +
+      (data.targetReached ? ` · target reached with ${data.total.toLocaleString()} shapes` : '');
+    if (data.targetReached) {
+      metricShapes.textContent = `${data.total.toLocaleString()} / ${data.total.toLocaleString()}`;
+    }
 
     const finalSvg = data.fullSVG || data.fullSvg;
     if (finalSvg) {

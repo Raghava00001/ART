@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=v12_palette">
+  <link rel="stylesheet" href="style.css?v=v16_studio">
 </head>
 <body>
   <!-- Ambient Interactive Particle Stardust (Antigravity Liftoff Atmosphere) -->
@@ -17,7 +17,7 @@
     <!-- Top Studio Header -->
     <header class="app-header">
       <div class="header-left">
-        <div class="brand-mark" title="ART Studio v2.0">
+        <div class="brand-mark" title="ART Studio v2.2">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
             <defs>
               <linearGradient id="prism-grad" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -149,6 +149,86 @@
             </button>
           </div>
 
+          <!-- Detail: the one control that matters most -->
+          <div class="panel-card detail-card">
+            <div class="card-header">
+              <span class="card-label">Detail</span>
+              <span class="card-meta detail-estimate" id="detail-estimate" title="Estimated time on this device; it is re-measured after every run">≈ 5 s</span>
+            </div>
+            <div class="detail-levels" id="detail-levels" role="radiogroup" aria-label="Detail level">
+              <button class="detail-level" data-level="sketch" role="radio" aria-checked="false" title="200 shapes · 320px grid: fast, bold and abstract">
+                <span class="detail-level-name">Sketch</span>
+                <span class="detail-level-sub font-mono">200</span>
+              </button>
+              <button class="detail-level active" data-level="balanced" role="radio" aria-checked="true" title="400 shapes · 384px grid: recognisable face and forms">
+                <span class="detail-level-name">Balanced</span>
+                <span class="detail-level-sub font-mono">400</span>
+              </button>
+              <button class="detail-level" data-level="detailed" role="radio" aria-checked="false" title="800 shapes · 448px grid: features, hair and folds">
+                <span class="detail-level-name">Detailed</span>
+                <span class="detail-level-sub font-mono">800</span>
+              </button>
+              <button class="detail-level" data-level="ultra" role="radio" aria-checked="false" title="1500 shapes · 512px grid: eyes, jewellery and fabric come through">
+                <span class="detail-level-name">Ultra</span>
+                <span class="detail-level-sub font-mono">1500</span>
+              </button>
+            </div>
+
+            <div class="slider-field">
+              <div class="field-meta">
+                <label for="input-count">Shapes</label>
+                <span class="field-value font-mono" id="val-count">400</span>
+              </div>
+              <input type="range" id="input-count" min="10" max="1500" step="10" value="400" class="studio-slider">
+              <p class="field-hint">More shapes = more detail. Each level picks the grid and search settings that measured fastest for it.</p>
+            </div>
+
+            <details class="advanced-settings" id="advanced-settings">
+              <summary>
+                <span class="advanced-title">Advanced settings</span>
+                <span class="advanced-summary font-mono" id="advanced-summary">α128 · depth 1 · 384px</span>
+              </summary>
+
+              <div class="slider-field">
+                <div class="field-meta">
+                  <label for="input-alpha">Shape Opacity</label>
+                  <span class="field-value font-mono" id="val-alpha">128</span>
+                </div>
+                <input type="range" id="input-alpha" min="10" max="255" step="1" value="128" class="studio-slider">
+                <p class="field-hint">Around 128 blends shapes into smooth tones; 255 gives hard, poster-like edges.</p>
+              </div>
+
+              <div class="slider-field">
+                <div class="field-meta">
+                  <label for="input-repeat">Search Depth</label>
+                  <span class="field-value font-mono" id="val-repeat">1</span>
+                </div>
+                <input type="range" id="input-repeat" min="0" max="5" step="1" value="1" class="studio-slider">
+                <p class="field-hint" id="hint-repeat">How hard each shape is searched for. Above 2 it gets much slower for about 1% more accuracy.</p>
+              </div>
+
+              <div class="slider-field">
+                <div class="field-meta">
+                  <label for="input-res">Sampling Grid</label>
+                  <span class="field-value font-mono" id="val-res">384px</span>
+                </div>
+                <input type="range" id="input-res" min="128" max="768" step="64" value="384" class="studio-slider">
+                <p class="field-hint" id="hint-res">The resolution shapes are fitted at.</p>
+              </div>
+
+              <div class="toggle-row">
+                <div class="toggle-text">
+                  <span class="toggle-name">Multi-Scale Refinement</span>
+                  <span class="toggle-hint">Blocks in big areas at low resolution first (faster)</span>
+                </div>
+                <label class="studio-switch" aria-label="Toggle Pyramid Synthesis">
+                  <input type="checkbox" id="toggle-pyramid" checked>
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+            </details>
+          </div>
+
           <!-- Curated Style Presets -->
           <div class="panel-card presets-card">
             <div class="card-header">
@@ -156,15 +236,15 @@
               <span class="card-meta">One-Touch Recipes</span>
             </div>
             <div class="presets-row" id="presets-row">
-              <button class="preset-pill active" data-preset="mosaic" title="Triangles, 220 shapes, multi-scale pyramid">
+              <button class="preset-pill active" data-preset="mosaic" title="Triangles, 400 shapes, multi-scale pyramid">
                 <span class="preset-dot" style="background: #e0823d;"></span>
                 Geometric Mosaic
               </button>
-              <button class="preset-pill" data-preset="curves" title="Variable Béziers, 180 shapes">
+              <button class="preset-pill" data-preset="curves" title="Variable Béziers, 350 shapes">
                 <span class="preset-dot" style="background: #f59e0b;"></span>
                 Fluid Béziers
               </button>
-              <button class="preset-pill" data-preset="cubic" title="4-Point Cubic Béziers, 200 shapes">
+              <button class="preset-pill" data-preset="cubic" title="4-Point Cubic Béziers, 350 shapes">
                 <span class="preset-dot" style="background: #e11d48;"></span>
                 Cubic Ribbons
               </button>
@@ -172,9 +252,13 @@
                 <span class="preset-dot" style="background: #10b981;"></span>
                 Minimalist
               </button>
-              <button class="preset-pill" data-preset="fidelity" title="Combo shapes, 350 budget, deep refinement">
+              <button class="preset-pill" data-preset="fidelity" title="Combo shapes, 800 budget, deep refinement">
                 <span class="preset-dot" style="background: #d97706;"></span>
                 High Fidelity
+              </button>
+              <button class="preset-pill" data-preset="max" title="Keeps adding triangles (up to 30,000) until the match reaches 97%. Needs the desktop app (art -gui) and can take 10 minutes or more.">
+                <span class="preset-dot" style="background: #ec4899;"></span>
+                Max Detail · 97%
               </button>
             </div>
           </div>
@@ -306,56 +390,6 @@
             <div class="palette-strip" id="palette-strip" aria-label="Active palette colors"></div>
           </div>
 
-          <!-- Synthesis Engine Controls -->
-          <div class="panel-card">
-            <div class="card-header">
-              <span class="card-label">Synthesis Engine</span>
-              <span class="card-meta">Fine Tuning</span>
-            </div>
-            
-            <div class="slider-field">
-              <div class="field-meta">
-                <label for="input-count">Vector Detail (Shapes)</label>
-                <span class="field-value font-mono" id="val-count">220</span>
-              </div>
-              <input type="range" id="input-count" min="10" max="600" step="10" value="220" class="studio-slider">
-            </div>
-
-            <div class="slider-field">
-              <div class="field-meta">
-                <label for="input-alpha">Stroke Opacity</label>
-                <span class="field-value font-mono" id="val-alpha">128</span>
-              </div>
-              <input type="range" id="input-alpha" min="10" max="255" step="1" value="128" class="studio-slider">
-            </div>
-
-            <div class="slider-field">
-              <div class="field-meta">
-                <label for="input-repeat">Search Depth</label>
-                <span class="field-value font-mono" id="val-repeat">1</span>
-              </div>
-              <input type="range" id="input-repeat" min="0" max="5" step="1" value="1" class="studio-slider">
-            </div>
-
-            <div class="slider-field">
-              <div class="field-meta">
-                <label for="input-res">Sampling Grid</label>
-                <span class="field-value font-mono" id="val-res">384px</span>
-              </div>
-              <input type="range" id="input-res" min="128" max="768" step="64" value="384" class="studio-slider">
-            </div>
-
-            <div class="toggle-row">
-              <div class="toggle-text">
-                <span class="toggle-name">Multi-Scale Refinement</span>
-                <span class="toggle-hint">Preserves drapery & edge details</span>
-              </div>
-              <label class="studio-switch" aria-label="Toggle Pyramid Synthesis">
-                <input type="checkbox" id="toggle-pyramid" checked>
-                <span class="switch-slider"></span>
-              </label>
-            </div>
-          </div>
         </div>
 
         <!-- Sticky Sidebar Action Dock (Always Visible) -->
@@ -374,13 +408,13 @@
             <span>Stop Synthesis</span>
             <span class="btn-kbd">↵</span>
           </button>
-          <button id="btn-refine" class="btn btn-action-refine hidden" title="Add 50 additional detail shapes to current vector art">
+          <button id="btn-refine" class="btn btn-action-refine hidden" title="Add 100 more shapes on top of the current artwork">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="10"></circle>
               <line x1="12" y1="8" x2="12" y2="16"></line>
               <line x1="8" y1="12" x2="16" y2="12"></line>
             </svg>
-            <span id="btn-refine-text">+50 Detail Shapes</span>
+            <span id="btn-refine-text">+100 Detail Shapes</span>
             <span class="btn-kbd">⇧↵</span>
           </button>
         </div>
@@ -396,7 +430,7 @@
               <div class="progress-track">
                 <div class="progress-fill" id="progress-bar-fill"></div>
               </div>
-              <span class="metric-num font-mono" id="metric-shapes">0 / 220</span>
+              <span class="metric-num font-mono" id="metric-shapes">0 / 400</span>
             </div>
           </div>
 
@@ -404,7 +438,7 @@
 
           <!-- Visual Match & Fidelity Indicator -->
           <div class="metric-block metric-block-fidelity">
-            <span class="fidelity-pill" id="fidelity-pill" title="Visual similarity score based on root-mean-square color delta">
+            <span class="fidelity-pill" id="fidelity-pill" title="Match = 100 × (1 − 1.8 × RMSE colour error). A relative score: use it to compare runs on the same photo.">
               <span class="fidelity-sparkle">✦</span>
               <span class="fidelity-value" id="metric-fidelity">Ready</span>
             </span>
@@ -590,8 +624,8 @@
                   <polygon points="5 3 19 12 5 21 5 3"/>
                 </svg>
               </button>
-              <input type="range" id="timeline-slider" min="1" max="220" value="220" class="timeline-slider" title="Scrub through generation frames">
-              <span class="timeline-step-text font-mono" id="timeline-step-text">220 / 220</span>
+              <input type="range" id="timeline-slider" min="1" max="400" value="400" class="timeline-slider" title="Scrub through generation frames">
+              <span class="timeline-step-text font-mono" id="timeline-step-text">400 / 400</span>
             </div>
 
             <div class="footer-center-hint">
@@ -661,7 +695,7 @@
           <kbd class="shortcut-key">R</kbd>
         </div>
         <div class="shortcut-row">
-          <span class="shortcut-desc">+50 Detail Shapes (Iterative Continuation)</span>
+          <span class="shortcut-desc">+100 Detail Shapes (Iterative Continuation)</span>
           <div class="shortcut-keys"><kbd class="shortcut-key">Shift</kbd> <kbd class="shortcut-key">Enter</kbd></div>
         </div>
         <div class="shortcut-row">
@@ -817,6 +851,6 @@
   <div class="toast-shelf" id="toast-shelf" aria-live="polite"></div>
 
   <script src="wasm_exec.js"></script>
-  <script src="app.js?v=v13_precision"></script>
+  <script src="app.js?v=v16_studio"></script>
 </body>
 </html>

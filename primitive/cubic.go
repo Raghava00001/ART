@@ -40,7 +40,9 @@ func NewRandomCubic(worker *Worker) *Cubic {
 func (c *Cubic) Draw(dc *gg.Context, scale float64) {
 	dc.MoveTo(c.X1, c.Y1)
 	dc.CubicTo(c.X2, c.Y2, c.X3, c.Y3, c.X4, c.Y4)
-	dc.SetLineWidth(c.Width)
+	// gg strokes in device pixels (the context transform does not scale the
+	// line width), so the width must be multiplied by the drawing scale.
+	dc.SetLineWidth(c.Width * scale)
 	dc.Stroke()
 }
 

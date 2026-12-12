@@ -2175,3 +2175,202 @@ body {
   color: #e5484d;
   border-color: #e5484d;
 }
+
+/* ══════════════════════════════════════
+   v2.2 — Detail card, advanced settings, hints, metrics bar fixes
+   ══════════════════════════════════════ */
+
+.detail-card {
+  border-color: var(--border-subtle);
+}
+
+.detail-estimate {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+}
+
+.detail-levels {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-muted);
+  border: 1px solid var(--border-hairline);
+}
+
+.detail-level {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 7px 2px 6px;
+  border: 0;
+  border-radius: calc(var(--radius-md) - 3px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-body);
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+}
+
+.detail-level:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+.detail-level:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.detail-level.active {
+  background: var(--accent);
+  color: var(--text-inverse);
+  box-shadow: var(--shadow-sm);
+}
+
+.detail-level-name {
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.detail-level-sub {
+  font-size: 0.625rem;
+  opacity: 0.7;
+}
+
+.field-hint {
+  margin: 6px 0 0;
+  font-size: 0.6875rem;
+  line-height: 1.45;
+  color: var(--text-tertiary);
+}
+
+.field-hint.is-warning {
+  color: var(--accent-amber);
+}
+
+.field-hint .hint-fix {
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.advanced-settings {
+  margin-top: 4px;
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 10px;
+}
+
+.advanced-settings > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  padding: 2px 0;
+}
+
+.advanced-settings > summary::-webkit-details-marker {
+  display: none;
+}
+
+.advanced-title {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+  gap: 6px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.advanced-title::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.advanced-settings[open] .advanced-title::before {
+  transform: rotate(45deg);
+}
+
+.advanced-settings > summary:hover .advanced-title {
+  color: var(--text-primary);
+}
+
+.advanced-summary {
+  min-width: 0;
+  font-size: 0.6875rem;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.advanced-settings[open] > summary {
+  margin-bottom: 12px;
+}
+
+/* Metrics bar: numbers never wrap ("600 / 600" used to stack on three lines),
+   and the export buttons scroll instead of spilling off the edge. */
+.metrics-bar {
+  gap: 0;
+  min-width: 0;
+}
+
+.metric-block,
+.metric-divider {
+  flex-shrink: 0;
+}
+
+.metric-block-progress {
+  flex: 1 1 160px;
+  min-width: 140px;
+}
+
+.metric-num,
+.fidelity-pill,
+.metric-loss-sub {
+  white-space: nowrap;
+}
+
+.metrics-actions {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-left: 12px;
+}
+
+.metrics-actions::-webkit-scrollbar {
+  display: none;
+}
+
+.metrics-actions .btn {
+  flex-shrink: 0;
+}
+
+@media (max-width: 1280px) {
+  .metric-block-stats .metric-heading {
+    display: none;
+  }
+  .metric-block {
+    padding: 0 10px;
+  }
+}

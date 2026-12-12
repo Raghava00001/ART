@@ -22,6 +22,7 @@ type ErrorMap struct {
 	FeatureCDF     []float64    // CDF specifically for feature cells
 	TotalFeatError float64      // sum of feature cell errors
 	HasFeatures    bool         // true if prominent feature cells exist
+	cellSal        []float64    // mean saliency per cell (computed once)
 }
 
 // NewErrorMap creates an error map with approximately gridSize cells along
@@ -53,7 +54,24 @@ func NewErrorMap(imgW, imgH, gridSize int, sm *SaliencyMap) *ErrorMap {
 		CDF:      make([]float64, gw*gh),
 		Saliency: sm,
 	}
+	if sm != nil {
+		em.cellSal = make([]float64, gw*gh)
+		for gy := 0; gy < gh; gy++ {
+			for gx := 0; gx < gw; gx++ {
+				x0, y0 := gx*cellW, gy*cellH
+				em.cellSal[gy*gw+gx] = sm.CellAverage(x0, y0, x0+cellW, y0+cellH)
+			}
+		}
+	}
 	return em
+}
+
+// cellSaliency returns the mean saliency of a cell (0 without a saliency map).
+func (em *ErrorMap) cellSaliency(idx int) float64 {
+	if em.cellSal == nil {
+		return 0
+	}
+	return em.cellSal[idx]
 }
 
 // Update recomputes all cell errors by comparing target and current images.
@@ -93,19 +111,9 @@ func (em *ErrorMap) Update(target, current *image.RGBA) {
 	}
 
 	// Apply saliency boost to high-feature cells (eyes, lips, jawline)
-	if em.Saliency != nil {
-		for gy := 0; gy < em.GridH; gy++ {
-			startY := gy * em.CellH
-			endY := startY + em.CellH
-			for gx := 0; gx < em.GridW; gx++ {
-				startX := gx * em.CellW
-				endX := startX + em.CellW
-				s := em.Saliency.CellAverage(startX, startY, endX, endY)
-				idx := gy*em.GridW + gx
-				if s > 0.05 {
-					em.Errors[idx] *= (1.0 + 2.0*s)
-				}
-			}
+	for idx := range em.Errors {
+		if s := em.cellSaliency(idx); s > 0.05 {
+			em.Errors[idx] *= (1.0 + 2.0*s)
 		}
 	}
 
@@ -173,11 +181,8 @@ func (em *ErrorMap) UpdatePartial(target, current *image.RGBA, lines []Scanline)
 			}
 		}
 
-		if em.Saliency != nil {
-			s := em.Saliency.CellAverage(startX, startY, endX, endY)
-			if s > 0.05 {
-				total *= (1.0 + 2.0*s)
-			}
+		if s := em.cellSaliency(cellIdx); s > 0.05 {
+			total *= (1.0 + 2.0*s)
 		}
 		em.Errors[cellIdx] = total
 	}
@@ -199,15 +204,8 @@ func (em *ErrorMap) rebuildCDF() {
 		em.TotalError += w
 		em.CDF[i] = em.TotalError
 
-		if em.Saliency != nil {
-			gy := i / em.GridW
-			gx := i % em.GridW
-			startX := gx * em.CellW
-			startY := gy * em.CellH
-			endX := startX + em.CellW
-			endY := startY + em.CellH
-			s := em.Saliency.CellAverage(startX, startY, endX, endY)
-			if s >= 0.65 {
+		if em.cellSal != nil {
+			if s := em.cellSal[i]; s >= 0.65 {
 				em.FeatureIndices = append(em.FeatureIndices, i)
 				fw := math.Sqrt(e) + 1.0
 				em.TotalFeatError += fw

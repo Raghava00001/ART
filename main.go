@@ -32,6 +32,7 @@ var (
 	Repeat     int
 	Pyramid    bool
 	Palette    string
+	Target     float64
 	GUI        bool
 	Port       int
 	V, VV      bool
@@ -76,6 +77,7 @@ func init() {
 	flag.IntVar(&InputSize, "r", 256, "resize large input images to this size")
 	flag.IntVar(&OutputSize, "s", 1024, "output image size")
 	flag.IntVar(&Mode, "m", 1, "0=combo 1=triangle 2=rect 3=ellipse 4=circle 5=rotatedrect 6=beziers 7=rotatedellipse 8=polygon 9=cubicbeziers 10=star 11=hexagon 12=heart")
+	flag.Float64Var(&Target, "target", 0, "stop early once the match reaches this percent (e.g. 97); -n is then the maximum number of shapes")
 	flag.StringVar(&Palette, "palette", "", "restrict colours to a palette, e.g. \"#1b1b3a,#ff6b6b,#ffd93d\"")
 	flag.IntVar(&Workers, "j", 0, "number of parallel workers (default uses all cores)")
 	flag.IntVar(&Nth, "nth", 1, "save every Nth frame (put \"%d\" in path)")
@@ -180,16 +182,17 @@ func main() {
 			s0 := InputSize / 4
 			s1 := InputSize / 2
 			s2 := InputSize
+			l0, l1 := primitive.PyramidLimits(totalShapes)
 			stages = []pyramidStage{
-				{s0, totalShapes * 20 / 100},
-				{s1, totalShapes * 50 / 100},
+				{s0, l0},
+				{s1, l1},
 				{s2, totalShapes},
 			}
 		} else {
 			s0 := InputSize / 2
 			s1 := InputSize
 			stages = []pyramidStage{
-				{s0, totalShapes * 35 / 100},
+				{s0, totalShapes * 15 / 100},
 				{s1, totalShapes},
 			}
 		}
@@ -227,7 +230,11 @@ func main() {
 	primitive.Log(1, "%d: t=%.3f, score=%.6f\n", 0, 0.0, model.Score)
 	start := time.Now()
 	frame := 0
+	reached := false
 	for j, config := range Configs {
+		if reached {
+			break
+		}
 		primitive.Log(1, "count=%d, mode=%d, alpha=%d, repeat=%d\n",
 			config.Count, config.Mode, config.Alpha, config.Repeat)
 
@@ -254,6 +261,14 @@ func main() {
 			elapsed := time.Since(start).Seconds()
 			primitive.Log(1, "%d: t=%.3f, score=%.6f, n=%d, n/s=%s\n", frame, elapsed, model.Score, n, nps)
 
+			// Max Detail: stop once the full-resolution match reaches -target.
+			atFullRes := len(stages) == 0 || currentStageIdx == len(stages)-1
+			if Target > 0 && atFullRes && primitive.MatchPercent(model.Score) >= Target {
+				reached = true
+				primitive.Log(1, "target %.1f%% reached after %d shapes (match %.2f%%)\n",
+					Target, frame, primitive.MatchPercent(model.Score))
+			}
+
 			// write output image(s)
 			for _, output := range Outputs {
 				ext := strings.ToLower(filepath.Ext(output))
@@ -263,7 +278,7 @@ func main() {
 				percent := strings.Contains(output, "%")
 				saveFrames := percent && ext != ".gif"
 				saveFrames = saveFrames && frame%Nth == 0
-				last := j == len(Configs)-1 && i == config.Count-1
+				last := (j == len(Configs)-1 && i == config.Count-1) || reached
 				if saveFrames || last {
 					path := output
 					if percent {
@@ -284,6 +299,9 @@ func main() {
 						check(primitive.SaveGIFImageMagick(path, frames, 50, 250))
 					}
 				}
+			}
+			if reached {
+				break
 			}
 		}
 	}

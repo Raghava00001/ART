@@ -34,6 +34,39 @@ Here are examples of artwork synthesized directly by the ART engine from sample 
 
 ---
 
+## New in v2.2: the art now matches what you see
+
+![Reference, v2.1 and v2.2 at 1500 triangles](assets/detail_fix_comparison.jpg)
+*Reference · v2.1 · v2.2, same 1500 triangles on the same grid.*
+
+A full audit against Michael Fogleman's original engine found why fine detail (eyes, lips, jewellery) never came through. **The engine was optimising a different picture from the one it displayed:**
+
+- **Triangles and rotated rectangles were filled about a pixel too fat.** The original rasterizer counted both end pixels of every row (plus whole top and bottom rows), so small shapes covered much more area in the engine than on screen. A new exact rasterizer samples pixel centres on the same grid the SVG uses, at the same speed.
+- **Everything was drawn half a pixel off** (`translate(0.5 0.5)`), and ellipses were centred half a pixel away from where they were scored. All 13 shape types now line up with their rendering (checked by a test).
+- **The multi-scale pyramid stretched the canvas pixels** when switching to a finer resolution, so later shapes were fitted against a blurry picture. It now redraws the vector shapes at the new resolution.
+- **Bézier strokes were exported 4× too thin** in PNG and 4K prints (`gg` line widths ignore the zoom).
+- **The edge detector read a wrong pixel** in its vertical gradient, so horizontal edges (eyelids, lips) were under-weighted.
+
+Measured on the real rendered output (not the engine's own score):
+
+| Sample portrait | Error before → after | Face structure (SSIM) | Time |
+|:---|:---|:---|:---|
+| 400 triangles | 0.0737 → **0.0692** | 0.54 → **0.60** | 1.5 s → **0.8 s** |
+| Combo, opacity 255, 600 shapes | 0.0693 → **0.0670** | 0.57 → **0.62** | 3.3 s → **2.4 s** |
+| 1500 triangles | 0.0662 → **0.0605** | 0.61 → **0.72** | 3.2 s → **2.4 s** |
+
+It is also **faster**: scoring a candidate shape now takes two passes over its pixels instead of four (bit-identical result, +17–29% throughput), and an unused per-shape heatmap clear was removed. In the browser, the default 400-shape portrait takes **3.2 s** (was 6.3 s) and Ultra (1500 shapes) **12 s** (was 25 s).
+
+The **Match %** is now honest. The old engine measured itself on that blurry, misaligned canvas and overstated its score, so similar-looking numbers now mean a visibly better picture.
+
+**Studio UI:**
+- A **Detail** control (Sketch · Balanced · Detailed · Ultra) picks the shape count, grid and search depth that measured fastest for each quality level, with a time estimate re-measured on your device after every run.
+- Opacity, depth, grid and pyramid moved into **Advanced settings**, with live warnings such as "768px is more than 600 shapes can use: about 4× slower, not sharper. *Use 384px*".
+- The metrics bar no longer wraps the shape counter and the export buttons scroll instead of overflowing.
+- `primitive.wasm` is now version-tagged, so browsers never mix a cached old engine with a new page.
+
+**Max Detail** (desktop app, `art -gui`): keeps adding shapes until a target match is reached. In the CLI, use `-target 97 -n 40000`.
+
 ## New in v2.1
 
 - **Multi-core browser engine**: the live web app now runs one copy of the Go WebAssembly engine per spare CPU core. Every step, all copies search in parallel and the best shape wins, then it's applied to every copy so they stay identical. On an 8-core laptop a 220-shape portrait went from **5.3 s to 1.9 s** at the same quality.
@@ -41,7 +74,8 @@ Here are examples of artwork synthesized directly by the ART engine from sample 
 - **Shape pack**: three new primitives, **Stars**, **Hexagons** and **Hearts** (modes 10–12), in the web app, the server and the CLI.
 - **Video timelapse export**: one click records the artwork being built as an MP4 (or WebM where MP4 isn't supported), 1080px, ready for Instagram or LinkedIn.
 - **Precision moves**: half of all hill-climbing mutations are now small nudges (0.15× a normal move), so vertices and edges settle exactly on image contours. Measured on the sample portrait, this cuts the final error by about 3–4% at the same number of shapes (triangles 89.6% → 90.0% match), for every shape type.
-- **Refine and Focus Brush in the browser**: "+50 Detail Shapes" now continues the current artwork in the WebAssembly engine instead of starting over, and the focus brush mask is honoured there too.
+- **More detail by default**: 80% of shapes are now fitted against the full-resolution image (the multi-scale pyramid uses only 10% / 10% for its coarse stages, down from 33% / 33%), and late shapes may shrink further for fine features. The web studio defaults to 400 shapes (slider up to 1500), presets were scaled up, and an Ultra level draws 1500 triangles on a 512px grid. On the sample portrait the default result went from 89.6% to 91.4% match (RMSE 0.0578 → 0.0480), and Ultra Detail reaches 93.2% in about 25 s on an 8-core laptop.
+- **Refine and Focus Brush in the browser**: "+100 Detail Shapes" now continues the current artwork in the WebAssembly engine instead of starting over, and the focus brush mask is honoured there too.
 
 ## What We Built: Key Innovations & Enhancements
 
@@ -225,6 +259,7 @@ art -i input.jpg -o hearts.png -n 250 -m 12 -palette "#264653,#2a9d8f,#e9c46a,#f
 | `-rep` | `0` | Extra shape refinement steps per iteration |
 | `-nth` | `1` | Save every Nth frame when `%d` is in the output path |
 | `-bg` | `""` | Background color hex (defaults to average image color) |
+| `-target` | `0` | Stop early once the match reaches this percent (e.g. `97`); `-n` is then the maximum |
 | `-palette` | `""` | Restrict colors to a palette, e.g. `"#264653,#2a9d8f,#e9c46a,#f4a261,#e76f51"` |
 | `-j` | `0` | Number of parallel worker threads (default uses all CPU cores) |
 | `-v` | `false` | Verbose progress logging |

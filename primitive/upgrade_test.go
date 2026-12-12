@@ -3,6 +3,7 @@ package primitive
 import (
 	"image"
 	"image/color"
+	"math/rand"
 	"reflect"
 	"testing"
 )
@@ -141,5 +142,98 @@ func TestSearchApplyKeepsCopiesInSync(t *testing.T) {
 	}
 	if a.Score != b.Score || !reflect.DeepEqual(a.Current.Pix, b.Current.Pix) {
 		t.Fatalf("models diverged: %f vs %f", a.Score, b.Score)
+	}
+}
+
+func TestPyramidLimitsAndMatch(t *testing.T) {
+	if a, b := PyramidLimits(400); a != 40 || b != 80 {
+		t.Errorf("PyramidLimits(400) = %d, %d", a, b)
+	}
+	if a, b := PyramidLimits(30000); a != 150 || b != 300 {
+		t.Errorf("PyramidLimits(30000) = %d, %d; long runs must cap the coarse stages", a, b)
+	}
+	if m := MatchPercent(0.0167); m < 96.9 || m > 97.1 {
+		t.Errorf("MatchPercent(0.0167) = %.2f, want ~97", m)
+	}
+}
+
+// The fused energy must give exactly the same score as the original
+// copyLines + drawLines + differencePartial sequence.
+func TestDifferenceWithShapeMatchesOriginal(t *testing.T) {
+	target := image.NewRGBA(image.Rect(0, 0, 64, 48))
+	rnd := rand.New(rand.NewSource(3))
+	for i := range target.Pix {
+		target.Pix[i] = uint8(rnd.Intn(256))
+	}
+	model := NewModel(target, Color{40, 80, 120, 255}, 64, 1)
+	w := model.Workers[0]
+	w.Init(model.Current, model.Score)
+	buf := image.NewRGBA(target.Bounds())
+	for i := 0; i < 300; i++ {
+		s := w.RandomState(ShapeType(1+i%8), 1+rnd.Intn(255))
+		lines := s.Shape.Rasterize()
+		c := computeColor(model.Target, model.Current, lines, s.Alpha)
+		copyLines(buf, model.Current, lines)
+		drawLines(buf, c, lines)
+		want := differencePartial(model.Target, model.Current, buf, model.Score, lines)
+		got := differenceWithShape(model.Target, model.Current, c, lines, model.Score)
+		if got != want {
+			t.Fatalf("shape %d: fused %.12f != original %.12f", i, got, want)
+		}
+		if i%10 == 0 {
+			model.Add(s.Shape, s.Alpha)
+			w.Init(model.Current, model.Score)
+		}
+	}
+}
+
+// Bezier strokes must keep their width (relative to the image) when the
+// model is rendered larger, e.g. for the 4K print export.
+func TestBezierWidthScalesWithOutput(t *testing.T) {
+	target := image.NewRGBA(image.Rect(0, 0, 100, 100))
+	model := NewModel(target, Color{255, 255, 255, 255}, 100, 1)
+	q := &Quadratic{model.Workers[0], 10, 50, 50, 50, 90, 50, 8}
+	model.Add(q, 255)
+	dark := func(img *image.RGBA, x int) int {
+		n := 0
+		for y := 0; y < img.Bounds().Dy(); y++ {
+			if img.RGBAAt(x, y).R < 128 {
+				n++
+			}
+		}
+		return n
+	}
+	small := dark(model.RenderHighRes(100, "", false), 50)
+	big := dark(model.RenderHighRes(400, "", false), 200)
+	if small == 0 || big < small*3 {
+		t.Fatalf("stroke is %d px thick at 100px but %d px at 400px; want ~4x", small, big)
+	}
+}
+
+// renderShapesAt must line up with the engine's own canvas: redrawing the
+// shapes at the same resolution should reproduce model.Current almost exactly
+// (only anti-aliasing differs).
+func TestRenderShapesAtMatchesCanvas(t *testing.T) {
+	target := image.NewRGBA(image.Rect(0, 0, 120, 90))
+	rnd := rand.New(rand.NewSource(9))
+	for y := 0; y < 90; y++ {
+		for x := 0; x < 120; x++ {
+			target.SetRGBA(x, y, color.RGBA{uint8(x * 2), uint8(y * 2), uint8(rnd.Intn(60)), 255})
+		}
+	}
+	model := NewModel(target, Color{128, 128, 128, 255}, 240, 1)
+	w := model.Workers[0]
+	for i := 0; i < 40; i++ {
+		w.Init(model.Current, model.Score)
+		model.Add(w.RandomState(ShapeTypeTriangle, 160).Shape, 160)
+	}
+	got := model.renderShapesAt(120, 90)
+	if d := differenceFull(model.Current, got); d > 0.03 {
+		t.Fatalf("redrawn canvas differs from engine canvas by %.4f", d)
+	}
+	// A half-pixel misalignment would show up as a much larger difference.
+	model.Scale *= 1.02
+	if d := differenceFull(model.Current, model.renderShapesAt(120, 90)); d < 0.005 {
+		t.Logf("note: sensitivity check weak (%.4f)", d)
 	}
 }

@@ -12,10 +12,8 @@ type Worker struct {
 	W, H       int
 	Target     *image.RGBA
 	Current    *image.RGBA
-	Buffer     *image.RGBA
 	Rasterizer *raster.Rasterizer
 	Lines      []Scanline
-	Heatmap    *Heatmap
 	Rnd        *rand.Rand
 	Score      float64
 	Counter    int
@@ -32,10 +30,8 @@ func NewWorker(target *image.RGBA) *Worker {
 	worker.W = w
 	worker.H = h
 	worker.Target = target
-	worker.Buffer = image.NewRGBA(target.Bounds())
 	worker.Rasterizer = raster.NewRasterizer(w, h)
 	worker.Lines = make([]Scanline, 0, 4096) // TODO: based on height
-	worker.Heatmap = NewHeatmap(w, h)
 	worker.Rnd = rand.New(rand.NewSource(time.Now().UnixNano()))
 	return &worker
 }
@@ -44,7 +40,6 @@ func (worker *Worker) Init(current *image.RGBA, score float64) {
 	worker.Current = current
 	worker.Score = score
 	worker.Counter = 0
-	worker.Heatmap.Clear()
 }
 
 // ScaleFactor anneals from 1.0 (coarse broad strokes) down to ~0.50 (fine geometric facets)
@@ -54,12 +49,13 @@ func (worker *Worker) ScaleFactor() float64 {
 	if p <= 0 {
 		return 1.0
 	}
+	floor := MinScaleFactor
 	if p >= 1.0 {
-		return 0.50
+		return floor
 	}
-	factor := 1.0 - 0.50*p
-	if factor < 0.50 {
-		return 0.50
+	factor := 1.0 - (1.0-floor)*p
+	if factor < floor {
+		return floor
 	}
 	return factor
 }
@@ -108,6 +104,10 @@ func (worker *Worker) MutationStepFor(base float64, x, y int) float64 {
 	return step
 }
 
+// MinScaleFactor is how far new shapes shrink by the end of a run
+// (1.0 = no shrinking). Smaller values leave room for finer detail.
+var MinScaleFactor = 0.35
+
 // FineMutationProb is the share of mutations that are small precision nudges,
 // and FineMutationScale how small they are relative to a normal move.
 // Tuned on the sample portrait: 50% nudges at 0.15x lowered the final error by
@@ -139,11 +139,8 @@ func (worker *Worker) SamplePositionFloat() (float64, float64) {
 func (worker *Worker) Energy(shape Shape, alpha int) float64 {
 	worker.Counter++
 	lines := shape.Rasterize()
-	// worker.Heatmap.Add(lines)
 	color := computeColorPalette(worker.Target, worker.Current, lines, alpha, worker.Palette)
-	copyLines(worker.Buffer, worker.Current, lines)
-	drawLines(worker.Buffer, color, lines)
-	return differencePartial(worker.Target, worker.Current, worker.Buffer, worker.Score, lines)
+	return differenceWithShape(worker.Target, worker.Current, color, lines, worker.Score)
 }
 
 func (worker *Worker) BestHillClimbState(t ShapeType, a, n, age, m int) *State {

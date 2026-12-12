@@ -215,7 +215,7 @@ func NewSaliencyMap(img *image.RGBA) *SaliencyMap {
 
 			// Vertical Sobel Gy
 			gy := (smooth[yp1+xm1] + 2*smooth[yp1+x] + smooth[yp1+xp1]) -
-				(smooth[ym1+xm1] + 2*smooth[ym1+x] + smooth[yp1+xm1])
+				(smooth[ym1+xm1] + 2*smooth[ym1+x] + smooth[ym1+xp1])
 
 			g := float32(math.Sqrt(float64(gx*gx + gy*gy)))
 			rawGrad[y0+x] = g

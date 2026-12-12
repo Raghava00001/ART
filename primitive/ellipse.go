@@ -41,14 +41,15 @@ func NewRandomCircle(worker *Worker) *Ellipse {
 }
 
 func (c *Ellipse) Draw(dc *gg.Context, scale float64) {
-	dc.DrawEllipse(float64(c.X), float64(c.Y), float64(c.Rx), float64(c.Ry))
+	// Rasterize centres the ellipse on pixel (X, Y), whose centre is X+0.5.
+	dc.DrawEllipse(float64(c.X)+0.5, float64(c.Y)+0.5, float64(c.Rx), float64(c.Ry))
 	dc.Fill()
 }
 
 func (c *Ellipse) SVG(attrs string) string {
 	return fmt.Sprintf(
-		"<ellipse %s cx=\"%d\" cy=\"%d\" rx=\"%d\" ry=\"%d\" />",
-		attrs, c.X, c.Y, c.Rx, c.Ry)
+		"<ellipse %s cx=\"%.1f\" cy=\"%.1f\" rx=\"%d\" ry=\"%d\" />",
+		attrs, float64(c.X)+0.5, float64(c.Y)+0.5, c.Rx, c.Ry)
 }
 
 func (c *Ellipse) Copy() Shape {

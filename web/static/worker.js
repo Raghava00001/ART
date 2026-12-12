@@ -20,7 +20,8 @@ function boot(module) {
     if (module) {
       instance = await WebAssembly.instantiate(module, go.importObject);
     } else {
-      const res = await fetch('primitive.wasm');
+      // same version tag as this worker's own URL (worker.js?v=...)
+      const res = await fetch('primitive.wasm' + self.location.search);
       const bytes = await res.arrayBuffer();
       ({ instance } = await WebAssembly.instantiate(bytes, go.importObject));
     }

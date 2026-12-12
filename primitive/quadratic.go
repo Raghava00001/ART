@@ -37,7 +37,9 @@ func NewRandomQuadratic(worker *Worker) *Quadratic {
 func (q *Quadratic) Draw(dc *gg.Context, scale float64) {
 	dc.MoveTo(q.X1, q.Y1)
 	dc.QuadraticTo(q.X2, q.Y2, q.X3, q.Y3)
-	dc.SetLineWidth(q.Width)
+	// gg strokes in device pixels (the context transform does not scale the
+	// line width), so the width must be multiplied by the drawing scale.
+	dc.SetLineWidth(q.Width * scale)
 	dc.Stroke()
 }
 

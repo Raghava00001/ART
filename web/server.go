@@ -109,6 +109,26 @@ func NewServer(port int) *Server {
 	}
 }
 
+// broadcastReliable is like broadcast but waits (up to timeout per client)
+// instead of dropping the message when a client's buffer is full.
+func (s *Server) broadcastReliable(msg string, timeout time.Duration) {
+	s.mu.Lock()
+	clients := make([]chan string, 0, len(s.clients))
+	for ch := range s.clients {
+		clients = append(clients, ch)
+	}
+	s.mu.Unlock()
+	for _, ch := range clients {
+		func() {
+			defer func() { recover() }() // client disconnected and its channel closed
+			select {
+			case ch <- msg:
+			case <-time.After(timeout):
+			}
+		}()
+	}
+}
+
 func (s *Server) broadcast(msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -132,7 +152,13 @@ type StartRequest struct {
 	ImageData  string `json:"imageData,omitempty"` // optional base64 data uri
 	MaskData   string `json:"maskData,omitempty"`  // optional base64 user priority mask
 	Palette    string `json:"palette,omitempty"`   // optional comma-separated hex colours
+	// TargetMatch (Max Detail mode) stops the run once the match % shown in
+	// the studio reaches this value; Count is then the maximum.
+	TargetMatch float64 `json:"targetMatch,omitempty"`
 }
+
+// MaxShapes bounds a single run (Max Detail mode can use tens of thousands).
+const MaxShapes = 50000
 
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -252,8 +278,11 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 	// Numerical parameter sanitization & bounds checking
 	if req.Count <= 0 {
 		req.Count = 100
-	} else if req.Count > 5000 {
-		req.Count = 5000
+	} else if req.Count > MaxShapes {
+		req.Count = MaxShapes
+	}
+	if req.TargetMatch < 0 || req.TargetMatch > 99.5 {
+		req.TargetMatch = 0
 	}
 
 	if req.Resolution <= 0 {
@@ -465,15 +494,17 @@ func (s *Server) runWorkerTask(rawInput image.Image, req StartRequest, cancel ch
 	}
 	var stages []pyramidStage
 	if req.Pyramid && inputSize >= 64 && count >= 10 {
+		l0, l1 := primitive.PyramidLimits(count)
 		if inputSize >= 256 {
 			stages = []pyramidStage{
-				{inputSize / 4, count * 20 / 100},
-				{inputSize / 2, count * 50 / 100},
+				// Mostly full resolution; see primitive.PyramidLimits.
+				{inputSize / 4, l0},
+				{inputSize / 2, l1},
 				{inputSize, count},
 			}
 		} else {
 			stages = []pyramidStage{
-				{inputSize / 2, count * 35 / 100},
+				{inputSize / 2, count * 15 / 100},
 				{inputSize, count},
 			}
 		}
@@ -554,6 +585,7 @@ func (s *Server) runWorkerTask(rawInput image.Image, req StartRequest, cancel ch
 	s.broadcast(string(initData))
 
 	start := time.Now()
+	targetReached := false
 	for step := 1; step <= count; step++ {
 		currentShapeNum := startShapes + step
 		select {
@@ -601,7 +633,7 @@ func (s *Server) runWorkerTask(rawInput image.Image, req StartRequest, cancel ch
 			scale := model.Scales[idx]
 			attrs := fmt.Sprintf("fill=\"#%02x%02x%02x\" fill-opacity=\"%f\"",
 				c.R, c.G, c.B, float64(c.A)/255)
-			svgChunks = append(svgChunks, fmt.Sprintf("<g transform=\"scale(%f) translate(0.5 0.5)\">%s</g>",
+			svgChunks = append(svgChunks, fmt.Sprintf("<g transform=\"scale(%f)\">%s</g>",
 				scale, shape.SVG(attrs)))
 		}
 		shapeSVG := strings.Join(svgChunks, "")
@@ -623,6 +655,13 @@ func (s *Server) runWorkerTask(rawInput image.Image, req StartRequest, cancel ch
 			continue
 		}
 		s.broadcast(string(data))
+
+		// Max Detail: stop once the full-resolution match reaches the target.
+		atFullRes := len(stages) == 0 || currentStageIdx == len(stages)-1
+		if req.TargetMatch > 0 && atFullRes && primitive.MatchPercent(model.Score) >= req.TargetMatch {
+			targetReached = true
+			break
+		}
 	}
 
 	s.mu.Lock()
@@ -630,19 +669,20 @@ func (s *Server) runWorkerTask(rawInput image.Image, req StartRequest, cancel ch
 	s.mu.Unlock()
 
 	finalEvent := map[string]interface{}{
-		"type":      "done",
-		"total":     len(model.Shapes),
-		"score":     model.Score,
-		"duration":  time.Since(start).Seconds(),
-		"fullSVG":   model.SVG(),
-		"continued": isContinued,
+		"type":          "done",
+		"total":         len(model.Shapes),
+		"score":         model.Score,
+		"duration":      time.Since(start).Seconds(),
+		"fullSVG":       model.SVG(),
+		"continued":     isContinued,
+		"targetReached": targetReached,
 	}
 	data, _ := json.Marshal(finalEvent)
-	s.broadcast(string(data))
+	// The final event carries the whole artwork: never drop it, even if a
+	// client's buffer is full after a long, fast run.
+	s.broadcastReliable(string(data), 10*time.Second)
 }
 
-// securityHeadersMiddleware injects defense-in-depth HTTP headers against MIME sniffing,
-// clickjacking, unauthorized embedding, and malicious external script inclusion.
 // engineWorkers returns how many search goroutines to run per synthesis:
 // one per CPU core, capped so a single request cannot monopolise a big host.
 func engineWorkers() int {
@@ -665,6 +705,8 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok", "engine": "go"})
 }
 
+// securityHeadersMiddleware injects defense-in-depth HTTP headers against MIME sniffing,
+// clickjacking, unauthorized embedding, and malicious external script inclusion.
 func securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
