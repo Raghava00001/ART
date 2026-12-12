@@ -1,28 +1,38 @@
 name: Deploy GitHub Pages
 
+# Builds the static web app (including the Go WebAssembly engine, compiled
+# fresh from source) and publishes it to the `gh-pages` branch, which is the
+# branch GitHub Pages serves (Settings → Pages → "Deploy from a branch").
+
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 
 concurrency:
-  group: 'pages'
+  group: pages
   cancel-in-progress: true
 
 jobs:
   deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build WebAssembly engine
+        run: |
+          GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o web/static/primitive.wasm ./cmd/wasm
+          # The JS loader must come from the same Go version that built the .wasm
+          cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" web/static/wasm_exec.js
 
       - name: Prepare static site directory
         run: |
@@ -30,15 +40,14 @@ jobs:
           cp -r web/static/* _site/
           mkdir -p _site/assets
           cp -r assets/* _site/assets/
+          touch _site/.nojekyll
 
-      - name: Setup GitHub Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: '_site'
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Publish to gh-pages branch
+        run: |
+          cd _site
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "deploy: ${GITHUB_SHA::7} from main"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages

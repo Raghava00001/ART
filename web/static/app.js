@@ -137,6 +137,35 @@ document.addEventListener('DOMContentLoaded', () => {
   let isWasmWorkerReady = false;
   let isClientRunning = false;
 
+  // ========================================================================
+  // Backend detection
+  // ------------------------------------------------------------------------
+  // The Go server (`art -gui`) exposes /api/*. Static hosts such as GitHub
+  // Pages do not, and the site lives under a sub-path (/ART/), so absolute
+  // "/api/..." URLs would hit the wrong place. All API URLs are therefore
+  // relative ("api/...") and are only used once the backend has answered.
+  // ========================================================================
+  let backendPromise = null;
+
+  function hasBackend() {
+    if (!backendPromise) {
+      const isStaticHost =
+        location.protocol === 'file:' || /\.github\.io$/i.test(location.hostname);
+      if (isStaticHost) {
+        backendPromise = Promise.resolve(false);
+      } else {
+        backendPromise = fetch('api/health', { cache: 'no-store' })
+          .then(async (res) => {
+            if (!res.ok) return false;
+            const data = await res.json().catch(() => null);
+            return !!(data && data.status === 'ok');
+          })
+          .catch(() => false);
+      }
+    }
+    return backendPromise;
+  }
+
   function initWasmWorker() {
     try {
       wasmWorker = new Worker('worker.js');
@@ -809,7 +838,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
       // 1. Try server endpoint first (when running with Go backend)
       try {
-        const res = await fetch('/api/sample');
+        if (!(await hasBackend())) throw new Error('static hosting');
+        const res = await fetch('api/sample');
         if (res.ok) {
           const data = await res.json();
           b64 = data.b64;
@@ -916,8 +946,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Try starting server-side Go engine with SSE streaming
     let serverStarted = false;
     try {
+      if (!(await hasBackend())) throw new Error('static hosting');
       setupEventSource();
-      const res = await fetch('/api/start', {
+      const res = await fetch('api/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -1331,7 +1362,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     statusHint.textContent = 'Halting engine...';
     try {
-      await fetch('/api/stop', { method: 'POST' });
+      if (await hasBackend()) {
+        await fetch('api/stop', { method: 'POST' });
+      }
     } catch (e) {}
     setRunningState(false);
     showToast('Synthesis stopped');
@@ -1362,7 +1395,7 @@ document.addEventListener('DOMContentLoaded', () => {
       eventSource.close();
     }
 
-    eventSource = new EventSource('/api/events');
+    eventSource = new EventSource('api/events');
 
     eventSource.onmessage = (e) => {
       try {
@@ -1489,53 +1522,132 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  btnExportPng.addEventListener('click', () => {
-    const svgCode = latestFullSvg || vectorCanvas.outerHTML;
-    if (svgCode && (svgCode.includes('<polygon') || svgCode.includes('<path') || svgCode.includes('<ellipse') || svgCode.includes('<rect'))) {
-      showToast('Rendering PNG export...');
-      const svgBlob = new Blob([svgCode], { type: 'image/svg+xml;charset=utf-8' });
-      const svgUrl = URL.createObjectURL(svgBlob);
+  // ------------------------------------------------------------------------
+  // Client-side export helpers (work on static hosting with no Go backend)
+  // ------------------------------------------------------------------------
+  function getExportableSvg() {
+    let svgCode = latestFullSvg || vectorCanvas.outerHTML;
+    if (!svgCode || !/<(polygon|path|ellipse|rect|circle)/.test(svgCode)) return null;
+    if (!/xmlns=/.test(svgCode)) {
+      svgCode = svgCode.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+    }
+    return svgCode;
+  }
+
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // Mirrors Model.RenderHighRes / applyTactileTexture in primitive/model.go.
+  function renderSvgToCanvas(svgCode, targetSize, texture, borderMat) {
+    return new Promise((resolve, reject) => {
+      const sw = currentDimensions.width || 1024;
+      const sh = currentDimensions.height || 1024;
+      let tw = sw, th = sh;
+      if (targetSize) {
+        const aspect = sw / sh;
+        if (aspect >= 1) { tw = targetSize; th = Math.round(targetSize / aspect); }
+        else { tw = Math.round(targetSize * aspect); th = targetSize; }
+      }
+      const margin = borderMat ? Math.max(24, Math.floor(tw * 0.04)) : 0;
+      const bg = currentDimensions.bg || '#090a0d';
+
+      const svgUrl = URL.createObjectURL(new Blob([svgCode], { type: 'image/svg+xml;charset=utf-8' }));
       const img = new Image();
       img.onload = () => {
-        const c = document.createElement('canvas');
-        c.width = currentDimensions.width || 1024;
-        c.height = currentDimensions.height || 1024;
-        const ctx = c.getContext('2d');
-        ctx.fillStyle = currentDimensions.bg || '#090a0d';
-        ctx.fillRect(0, 0, c.width, c.height);
-        ctx.drawImage(img, 0, 0, c.width, c.height);
-        URL.revokeObjectURL(svgUrl);
+        try {
+          const c = document.createElement('canvas');
+          c.width = tw + margin * 2;
+          c.height = th + margin * 2;
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = borderMat ? 'rgb(14,15,18)' : bg;
+          ctx.fillRect(0, 0, c.width, c.height);
+          ctx.fillStyle = bg;
+          ctx.fillRect(margin, margin, tw, th);
+          ctx.drawImage(img, margin, margin, tw, th);
 
-        const a = document.createElement('a');
-        a.href = c.toDataURL('image/png');
-        a.download = 'art.png';
-        a.click();
-        showToast('Exported PNG raster');
+          if (texture === 'paper' || texture === 'canvas') {
+            const imgData = ctx.getImageData(0, 0, c.width, c.height);
+            const pix = imgData.data;
+            for (let y = 0; y < c.height; y++) {
+              for (let x = 0; x < c.width; x++) {
+                let delta;
+                if (texture === 'canvas') {
+                  delta = Math.sin(x * 0.95) * Math.cos(y * 0.95) * 2.4 + (((x * 1973 + y * 9277) % 11) - 5) * 0.25;
+                } else {
+                  delta = (((x * 1973 + y * 9277) % 17) - 8) * 0.35;
+                }
+                delta = Math.trunc(delta);
+                const i = (y * c.width + x) * 4;
+                pix[i] += delta;     // Uint8ClampedArray clamps to 0..255
+                pix[i + 1] += delta;
+                pix[i + 2] += delta;
+              }
+            }
+            ctx.putImageData(imgData, 0, 0);
+          }
+          resolve(c);
+        } catch (err) {
+          reject(err);
+        } finally {
+          URL.revokeObjectURL(svgUrl);
+        }
       };
       img.onerror = () => {
-        window.location.href = '/api/export?format=png';
+        URL.revokeObjectURL(svgUrl);
+        reject(new Error('Could not rasterize SVG'));
       };
       img.src = svgUrl;
-    } else {
-      window.location.href = '/api/export?format=png';
+    });
+  }
+
+  async function exportPngClientSide(targetSize, texture, borderMat, filename) {
+    const svgCode = getExportableSvg();
+    if (!svgCode) {
+      showToast('Synthesize vector art first to export', '⚠️');
+      return;
+    }
+    try {
+      const canvas = await renderSvgToCanvas(svgCode, targetSize, texture, borderMat);
+      const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+      if (!blob) throw new Error('PNG encoding failed (image may be too large for this browser)');
+      downloadBlob(blob, filename);
+      showToast('Exported PNG raster');
+    } catch (err) {
+      console.error('PNG export failed:', err);
+      showToast('PNG export failed: ' + err.message, '⚠️');
+    }
+  }
+
+  btnExportPng.addEventListener('click', async () => {
+    if (getExportableSvg()) {
+      showToast('Rendering PNG export...');
+      await exportPngClientSide(0, 'none', false, 'art.png');
+    } else if (await hasBackend()) {
+      window.location.href = 'api/export?format=png';
       showToast('Exporting PNG raster...');
+    } else {
+      showToast('Synthesize vector art first to export', '⚠️');
     }
   });
 
-  btnExportSvg.addEventListener('click', () => {
-    const svgCode = latestFullSvg || vectorCanvas.outerHTML;
-    if (svgCode && (svgCode.includes('<polygon') || svgCode.includes('<path') || svgCode.includes('<ellipse') || svgCode.includes('<rect'))) {
-      const blob = new Blob([svgCode], { type: 'image/svg+xml;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'art.svg';
-      a.click();
-      URL.revokeObjectURL(url);
+  btnExportSvg.addEventListener('click', async () => {
+    const svgCode = getExportableSvg();
+    if (svgCode) {
+      downloadBlob(new Blob([svgCode], { type: 'image/svg+xml;charset=utf-8' }), 'art.svg');
       showToast('Exported Vector SVG');
-    } else {
-      window.location.href = '/api/export?format=svg';
+    } else if (await hasBackend()) {
+      window.location.href = 'api/export?format=svg';
       showToast('Exporting Vector SVG...');
+    } else {
+      showToast('Synthesize vector art first to export', '⚠️');
     }
   });
 
@@ -1681,11 +1793,17 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnDoExportMaster) {
-      btnDoExportMaster.addEventListener('click', () => {
+      btnDoExportMaster.addEventListener('click', async () => {
         exportModal.close();
         const isMat = exportGalleryMat ? exportGalleryMat.checked : false;
         showToast(`Rendering ${selectedExportTitle}... Generating print master.`);
-        window.location.href = `/api/export?format=png&size=${selectedExportSize}&texture=${selectedExportTexture}&mat=${isMat}`;
+        if (await hasBackend()) {
+          window.location.href = `api/export?format=png&size=${selectedExportSize}&texture=${encodeURIComponent(selectedExportTexture)}&mat=${isMat}`;
+        } else {
+          // Give the toast a frame to paint before the heavy canvas work.
+          await new Promise((r) => setTimeout(r, 50));
+          await exportPngClientSide(selectedExportSize, selectedExportTexture, isMat, `art_${selectedExportSize}px.png`);
+        }
       });
     }
   }

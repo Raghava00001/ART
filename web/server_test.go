@@ -256,3 +256,20 @@ func TestValidateAndDecodeImage_DecompressionBomb(t *testing.T) {
 		t.Fatalf("Expected validateAndDecodeImage to reject oversized PNG dimensions")
 	}
 }
+
+func TestHealthEndpoint(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	rec := httptest.NewRecorder()
+	handleHealth(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /api/health, got %d", rec.Code)
+	}
+	var body map[string]string
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatalf("invalid JSON from /api/health: %v", err)
+	}
+	if body["status"] != "ok" {
+		t.Errorf("expected status ok, got %q", body["status"])
+	}
+}

@@ -571,7 +571,12 @@ func (s *Server) runWorkerTask(rawInput image.Image, req StartRequest, cancel ch
 		t := time.Now()
 		n := model.StepParams(primitive.ShapeType(mode), alpha, 0, numCands, numAge, len(model.Workers))
 		elapsed := time.Since(start).Seconds()
-		nps := float64(n) / time.Since(t).Seconds()
+		// Guard against a zero duration (coarse timers, notably on Windows):
+		// +Inf/NaN make json.Marshal fail, which would silently drop this shape.
+		nps := 0.0
+		if dt := time.Since(t).Seconds(); dt > 0 {
+			nps = float64(n) / dt
+		}
 
 		newLen := len(model.Shapes)
 		var svgChunks []string
@@ -597,7 +602,11 @@ func (s *Server) runWorkerTask(rawInput image.Image, req StartRequest, cancel ch
 			"stage":      currentStageIdx,
 			"resolution": model.Target.Bounds().Dx(),
 		}
-		data, _ := json.Marshal(event)
+		data, err := json.Marshal(event)
+		if err != nil {
+			log.Printf("failed to encode shape event %d: %v", newLen, err)
+			continue
+		}
 		s.broadcast(string(data))
 	}
 
@@ -619,6 +628,15 @@ func (s *Server) runWorkerTask(rawInput image.Image, req StartRequest, cancel ch
 
 // securityHeadersMiddleware injects defense-in-depth HTTP headers against MIME sniffing,
 // clickjacking, unauthorized embedding, and malicious external script inclusion.
+// handleHealth lets the web client detect that the Go backend is present.
+// Static hosts (GitHub Pages) have no such endpoint, so the client falls
+// back to the in-browser WebAssembly engine without hitting other /api routes.
+func handleHealth(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(map[string]string{"status": "ok", "engine": "go"})
+}
+
 func securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -634,6 +652,7 @@ func StartServer(port int) error {
 	s := NewServer(port)
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", handleHealth)
 	mux.HandleFunc("/api/upload", s.handleUpload)
 	mux.HandleFunc("/api/sample", s.handleLoadDefault)
 	mux.HandleFunc("/api/start", s.handleStart)

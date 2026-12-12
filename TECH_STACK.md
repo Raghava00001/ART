@@ -34,7 +34,7 @@ This document provides a comprehensive technical breakdown of the technologies u
 
 ## Technology Stack Deep Dive
 
-### 1. Core Systems Language: Go (Golang 1.22+)
+### 1. Core Systems Language: Go (Golang 1.26+)
 
 | Component | Usage in Project |
 |:---|:---|
